@@ -90,3 +90,78 @@ User-ID 在次世代防火牆中實現了 7 大核心體系維度，大幅強化
 
 * **逾時參數與效能權衡（Timeout Tuning）**：
     * 預設的 5 分鐘閒置逾時（Idle Timeout）適合一般終端存取；若過長可能導致公用電腦被下一位使用者沿用權限，若過短則可能頻繁中斷長連線應用。在生產環境中應依據辦公型態（如專屬主機或共享終端）進行彈性調優。
+
+## Method of Authentication
+
+### Background / Objective（背景與核心目的）
+
+* **核心情境與動機**：在次世代防火牆（NGFW）落地落實「身分導向（Identity-Based）」安全控制時，身分驗證是確認使用者身分（Identity Verification）並套用精細化存取策略的前提。然而，在多元網路場景中，不同存取主體（企業內網員工、遠端辦公人員、外來訪客、網管人員）的信任等級與作業模式存在顯著差異。
+* **欲解決之核心問題**：傳統單一的強制登入介面會造成企業內部員工日常作業的中斷與頻繁認證負擔（Authentication Fatigue），而放任不驗證又將退化回脆弱的純 IP 控管。FortiOS 透過劃分「主動式認證（Active Authentication）」與「被動式認證（Passive Authentication）」雙軌架構，解決安全性、控管精度與使用者體驗（User Experience）之間的權衡矛盾。
+
+
+### Methodology / Architecture（方法與架構設計）
+
+FortiGate 將認證模式依據「使用者是否需要手動介入」解耦為主動式與被動式兩大機制，並以 Fortinet Single Sign-On（FSSO）作為企業網域環境的核心被動識別骨幹：
+
+#### 認證機制架構圖
+
+```text
+                        [ 終端連線請求 (Access Request) ]
+                                      │
+                                      ▼
+                      +───────────────────────────────+
+                      │   FortiGate 防火牆認證決策引擎  │
+                      +───────────────┬───────────────+
+                                      │
+            ┌─────────────────────────┴─────────────────────────┐
+            ▼                                                   ▼
+  【主動式認證 (Active)】                                【被動式認證 (Passive)】
+  • 觸發: 存取受保護網段/外網                           • 觸發: 終端登入 Windows AD / 網域
+  • 互動: 彈出 Captive Portal / 網頁重導向               • 互動: 使用者端完全透明無感 (Zero Prompt)
+  • 憑證: 帳號/密碼 + OTP (2FA 雙因子)                 • 機制: FSSO / RSSO (RADIUS) / Kerberos
+  • 適用: 訪客網路、遠端 VPN、管理登入                  • 適用: 企業內網網域主機 (Domain Members)
+            │                                                   │
+            │ (手動提交驗證)                                     │ (DC 截獲 Event Log 自動同步)
+            ▼                                                   ▼
+  +───────────────────────────────────────────────────────────────────────────+
+  │            FortiGate 核心會話映射表 (User / Group <-> IP Mapping)           │
+  +─────────────────────────────────────┬─────────────────────────────────────+
+                                        ▼
+                  +───────────────────────────────────────────+
+                  │    Firewall Policy 身分授權與安全檢驗      │
+                  │   • 放行符合群組權限之流量                │
+                  │   • 啟用 Security Profiles (AV/IPS/Web)   │
+                  +───────────────────────────────────────────+
+
+```
+
+#### FSSO 運作流程與資料流
+
+1. **網域登入**：使用者於端點工作站開機，輸入 Windows Active Directory（AD）網域認證帳密。
+2. **事件截獲**：網域控制站（Domain Controller, DC）產生成功登入事件日誌（Security Event ID 4624）；部署於 DC 或伺服器上的 FSSO Agent 即時剖析該日誌。
+3. **資訊傳遞**：FSSO Agent 萃取使用者帳號、所屬安全性群組（AD Security Group）與分配之來源 IP 位址，透過加密通道將映射三元組回傳至 FortiGate。
+4. **策略匹配**：當該 IP 發起對外連線時，FortiGate 查表確認身分所屬群組，直接命中防火牆 Policy 放行，使用者全程無感知且無需二次輸入帳密。
+
+### Key Findings / System Hierarchy（核心發現與體系）
+
+主動式與被動式驗證機制的技術特性、協定依賴與適用情境整理如下：
+
+| 評比維度 | 主動式認證（Active Authentication） | 被動式認證（Passive Authentication） |
+| --- | --- | --- |
+| **使用者互動** | **顯式互動**：需手動輸入帳號、密碼，或回填 OTP 驗證碼 | **透明無感**：背景自動識別，使用者無任何彈跳視窗或操作中斷 |
+| **技術實作手段** | 防火牆 Captive Portal（網頁強制導向認證）<br>SSL-VPN / IPsec VPN 撥接認證<br>設備管理介面（GUI / CLI）登入 | **FSSO（Fortinet Single Sign-On）**<br>**RSSO（RADIUS Single Sign-On）**<br>**Kerberos 認證** |
+| **多因子支援 (2FA)** | 支援度高；可輕易整合 FortiToken、SMS/Email OTP 等 2FA 機制 | 通常依賴端點初始登入機制（如 Windows Hello、智慧卡或 IdP 聯合認證） |
+| **主要依賴元件** | FortiGate 本地認證伺服器、外部 RADIUS/LDAP Server | 網域控制站（DC）、FSSO Collector Agent / DC Agent、Fabric Connectors |
+| **核心優勢** | 驗證即時性高、安全邊界嚴格，不受作業系統或網域架構限制 | 極佳的使用者體驗，有效杜絕內網使用者的認證抗拒與帳密側錄風險 |
+| **最佳應用場景** | 訪客網路（Guest Wi-Fi）<br>外部遠端存取（Remote Access VPN）<br>管理員特權登入（Admin Logins） | 企業內部 Windows AD 企業網域環境<br>需常態維持無縫存取內部資源之辦公網段 |
+
+### Implications / Practical Insights（結論與實務意涵）
+
+* **架構整合之最佳實踐（Best Practice Architecture）**：
+    * **內網辦公網段以 FSSO 為骨幹**：企業應全面利用 FSSO 串接 Active Directory，將防火牆 Policy 與 AD 群組綁定，取代傳統純 IP 子網段劃分，實施動態的角色型存取控制（RBAC）。
+    * **非受管設備實施主動式認證降級（Fallback to Active）**：針對非網域主機、Linux/Mac 個人工作站或行動設備（BYOD），當無法被 FSSO 識別時，防火牆 Policy 應配置 Captive Portal 作為後備驗證，確保未授權設備無法繞過身分檢查。
+
+
+* **維運與邊界考量（Operational Considerations）**：
+    * **DC Agent 負載與收集模式**：大型網域架構下，若有多台 DC，可採用 *DC Agent Mode* 或 *Polling Mode*。在超大型企業環境中，建議透過專屬伺服器部署 FSSO Collector Agent，減輕網域控制站本機的 CPU 與事件讀取開銷。
+    * **IP 漂移與會話同步時效**：被動式驗證高度依賴「IP 與使用者」的對照關係。若終端發生 IP 變更（如切換無線 Wi-Fi 與有線網路）而 DC 尚未產生新的登入事件時，可能產生短暫的身分不同步。實務上應搭配 FSSO Workstation Verify（連線偵測探針）定期驗證終端在線狀態，避免前一手使用者的權限遭下一位共用主機者繼承。
