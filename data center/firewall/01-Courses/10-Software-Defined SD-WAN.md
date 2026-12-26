@@ -478,3 +478,239 @@ FortiGate SD-WAN 並非單一功能開關，而是由五個緊密耦合的核心
     * `measured-volume-based`（Volume）：最適合大流量下載與多媒體混合環境，能依據實際傳輸位元組總量精準維持雙線頻寬比例，是無需手動設定頻寬閾值即可實現按比例負載平衡的最佳選擇。
 * 實務部署注意事項：
     * 設定 `volume-ratio` 時，數值本身代表相對比例（例如設定 80 與 20，或設定 4 與 1，效果完全相同），且不可將任何活躍成員的 volume-ratio 設為 0；若完全不希望某條備援線在平時分擔流量，應改用 `Spillover` 模式或透過上層 SD-WAN Service Rule（Manual / Lowest Cost SLA） 進行主備隔離。
+
+## SD-WAN Rules
+
+
+### 研究背景與核心目的（Background & Objective）
+
+* **背景脈絡**：企業導入多條 WAN 線路（SD-WAN 成員）後，傳統靜態路由僅依目標網段轉發，無法針對特定使用者群組、應用程式（ISDB）或即時線路品質（SLA）動態調配流量。
+
+
+* **核心目的**：解析 FortiGate **SD-WAN Rules（系統底層亦稱為 Services）** 作為智慧型路徑選擇引擎的運作機制，包含由上而下的首條匹配原則（First Fit）、四種選路策略、與轉發資訊庫（FIB）的相依性，以及未命中時的隱含規則（Implicit Rule）退回邏輯。
+
+### 架構設計與配置邏輯（Methodology / Rule Architecture）
+
+##### 1. 匹配條件與選路策略（Criteria & Strategies）
+
+SD-WAN 規則本質上屬於進階版的策略路由（Policy Route），可定義精細的流量識別與轉發策略：
+
+* **流量識別條件（Matching Criteria）**：來源位址（Source IP）、使用者/群組（User/Group）、目的位址（Destination IP）、通訊協定（Protocol）或網際網路服務資料庫（ISDB 應用程式）。
+
+* **四大介面選路策略（Interface Selection Strategies）**：
+    * **Manual（手動指定）**：強制綁定特定成員介面（例如案例中指定 PC2 `10.0.1.2` 一律走 `WAN-1`）。
+    * **Best Quality（最佳品質）**：根據 Performance SLA 測得的延遲（Latency）、抖動（Jitter）或丟包率動態挑選最優線路。
+    * **Lowest Cost (SLA)（最低成本）**：在符合最低 SLA 品質門檻的成員中，優先挑選成本（Cost）參數最小的介面。
+    * **Maximize Bandwidth (SLA)（最大頻寬/負載平衡）**：在符合 SLA 門檻的成員間分散流量。
+
+##### 2. 範例規則階層架構（由上至下 First Fit）
+
+1. **Rule 1（最高優先）**：Source 為 PC2（`10.0.1.2`），Destination/Protocol 為 Any $\to$ 手動指定（Manual）強制走 `WAN-1`。
+2. **Rule 2（次高優先）**：其他所有來源（除 PC2 外的內部終端）$\to$ 優先偏好 `WAN-2`，其次為 `WAN-1`。
+3. **Implicit Rule（預設兜底規則）**：若上方自訂規則皆未命中，流量落入系統預設的隱含規則，依標準路由表（如基於流量比例 Volume-based 80% / 20% 的 ECMP 負載平衡）轉發。
+
+
+### 關鍵機制與底層決策流程（Key Findings & Lookup Flowchart）
+
+
+```mermaid
+flowchart TD
+    %% 註解說明
+    Note["<b>Note:</b><br/>oif: Outgoing interface<br/>dstip: Destination IP"]
+    style Note fill:#ffffff,stroke:#333333,stroke-width:1px,text-align:left
+
+    %% 節點定義
+    Start([Start])
+    CheckFirst["Check the first rule"]
+    MatchCriteria{"Packet matches rule<br/>criteria?"}
+    ReadNext["Read the next rule"]
+    LastRule{"Was it the<br/>last rule?"}
+    ImplicitRule["Implicit rule<br/>(standard routing)"]
+    End([End])
+
+    SDWANSettings{"SD-WAN<br/>rule<br/>settings?"}
+    SelectBest["Select the best acceptable<br/>members in the oif list"]
+    FIBLookup["FIB lookup based on<br/>dstip <b>(1)</b>"]
+    ResolvedMember{"Is the resolved<br/>interface a<br/>member?"}
+    LookAcceptable["Look for acceptable<br/>members in the oif list <b>(2)</b>"]
+    OIFFound{"oif<br/>found?"}
+    SendPacket["Send the packet over oif"]
+
+    %% 流程連線
+    Start --> CheckFirst
+    CheckFirst --> MatchCriteria
+
+    MatchCriteria -- No --> LastRule
+    LastRule -- No --> ReadNext
+    ReadNext --> MatchCriteria
+    LastRule -- Yes --> ImplicitRule
+    ImplicitRule --> End
+
+    MatchCriteria -- Yes --> SDWANSettings
+
+    SDWANSettings -- "set default enable<br/>set gateway enable" --> SelectBest
+    SelectBest --> SendPacket
+
+    SDWANSettings -- "set default disable<br/>set gateway disable" --> FIBLookup
+    FIBLookup --> ResolvedMember
+
+    ResolvedMember -- No --> LastRule
+    ResolvedMember -- Yes --> LookAcceptable
+    LookAcceptable --> OIFFound
+
+    OIFFound -- No --> LastRule
+    OIFFound -- Yes --> SendPacket
+    SendPacket --> End
+
+    %% 樣式設定（還原原圖藍底黑字與起訖點外觀）
+    classDef blueBox fill:#42a5f5,stroke:#1e88e5,color:#000000,rx:5,ry:5;
+    classDef ovalNode fill:#42a5f5,stroke:#1e88e5,color:#000000;
+    classDef diamondNode fill:#ffffff,stroke:#b0bec5,color:#000000;
+
+    class Start,End ovalNode;
+    class CheckFirst,ReadNext,ImplicitRule,SelectBest,FIBLookup,LookAcceptable,SendPacket blueBox;
+    class MatchCriteria,LastRule,SDWANSettings,ResolvedMember,OIFFound diamondNode;
+```[cite: 1]
+
+
+流程圖揭示了 FortiGate 評估 SD-WAN 規則時的底層核心分支（取決於規則是否啟用 `default` 與 `gateway` 參數）：
+
+1. **規則匹配檢查（Packet matches rule criteria?）**：由第一條規則開始逐條比對，若不符則讀取下一條；若已是最後一條且仍不符，直接進入 **Implicit Rule（標準路由表轉發）**。
+
+
+2. **配置模式分支（SD-WAN rule settings?）**：當封包命中規則條件時，依底層 CLI 設定分為兩條路徑：
+
+    * **路徑 A（`set default enable` / `set gateway enable`，如 Manual 指定介面）**：不需先查 FIB，直接從該規則允許的出接口清單（`oif list`）中挑選最佳可用成員並送出封包。
+    * **路徑 B（`set default disable` / `set gateway disable`，一般動態選路）**：
+        1. **FIB 查找（FIB lookup based on dstip）**：先依據目的地 IP 查詢核心轉發資訊庫（FIB），確認存在有效路由條目。
+        2. **成員驗證（Is the resolved interface a member?）**：驗證 FIB 找出的出接口是否屬於 SD-WAN 成員；若不在 FIB 中或非成員，**該條規則會被直接跳過（Skipped）**，繼續比對下一條規則。
+        3. **挑選最佳成員（Look for acceptable members in the oif list）**：在符合條件且 SLA 達標的出接口清單中選出最優介面轉發封包。
+
+### 實務意涵與設計限制（Implications）
+
+* **FIB 相依性鐵律（無路由即跳過）**：與傳統強制重導向的 Policy Route 不同，常規 SD-WAN 規則高度依賴底層 FIB 路由表。若路由表中缺乏對應的靜態或動態路由（例如忘記將預設路由 `0.0.0.0/0` 指向 `sd-wan` 虛擬介面），即使封包完全符合 SD-WAN 規則條件，系統仍會直接跳過該規則。
+* **路由查找優先順位**：在 FortiGate 整體查找管線中，SD-WAN Rules 位於「常規 Policy Routes」與「ISDB Routes」之後，但在「Route Cache」與「FIB 路由表」之前。
+
+## Maual Strrategy
+
+### 研究背景與核心目的（Background & Objective）
+
+* **背景脈絡**：在多 WAN 成員組成的 SD-WAN 架構中，系統預設僅有一條隱含規則（Implicit Rule），採用基於來源 IP（Source IP）或流量比例等負載平衡演算法分配流量。當企業需要針對特定終端主機強制指定專屬線路，並為其餘所有流量設定明確的「主備優先順序」時，預設負載平衡難以滿足精細導流需求。
+
+
+* **核心目的**：在 Firewall 1（FW1）上實作兩條採用 **Manual（手動指定）** 策略的自訂 SD-WAN 規則，確立「由上而下（Top-to-Bottom）首條匹配」的規則排序原則，並透過模擬 WAN-2 介面斷線與復原，驗證自動容錯轉移（Failover）與復原切換（Failback）機制。
+
+### 架構設計與配置步驟（Methodology / Implementation Design）
+
+路徑：前往 Web GUI 的 **Network > SD-WAN > SD-WAN Rule**，點選 **Create New**。
+
+##### 1. 建立全網段備援規則（`Manual-Rule`）
+
+* **Name**：`Manual-Rule`
+* **Source / Destination / Protocol**：皆設為 `all` 與 `ANY`
+* **Interface selection strategy**：選擇 **`Manual`**（手動指定出接口）
+* **Interface preference（優先序設定）**：依序選入 **`WAN-2 (port2)`**（第一順位），其次為 **`WAN-1 (port1)`**（第二順位）
+
+
+
+##### 2. 建立特定主機專屬規則（`PC2-Rule`）
+
+* **Name**：`PC2-Rule`
+* **Source Address**：建立並選取單一主機物件 `PC2-10.0.1.2`（`10.0.1.2/32`）
+* **Destination / Protocol**：設為 `all` 與 `ANY`
+* **Interface selection strategy**：選擇 **`Manual`**
+* **Interface preference**：僅指定 **`WAN-1 (port1)`**
+
+
+
+##### 3. 規則排序調整（關鍵步驟）
+
+* 必須在清單中將範圍較精確的 **`PC2-Rule` 拖曳至最頂端**（優先於範圍廣泛的 `Manual-Rule`），以確保規則自頂向下比對時不會被提前攔截。
+* 最終規則優先序由上至下為：`PC2-Rule` $\to$ `Manual-Rule` $\to$ `Implicit (sd-wan)`。
+
+
+
+##### 4. 對應底層 CLI 配置語法
+
+```text
+FW1 # config system sdwan
+FW1 (sdwan) # config service
+FW1 (service) # edit 1
+FW1 (1) # set name "Manual-Rule"
+FW1 (1) # set dst "all"
+FW1 (1) # set src "all"
+FW1 (1) # set priority-members 2 1
+FW1 (1) # next
+FW1 (1) # end
+
+```
+
+
+### 關鍵機制與多維度驗證成果（Key Findings & Verification）
+
+##### 1. 常態流量分流驗證
+
+* **PC2（`10.0.1.2`）測試**：執行 `traceroute 8.8.8.8 -n`，第 2 跳閘道為 `192.168.1.254`（命中 `PC2-Rule`，強制走 **WAN-1**）。
+* **PC3（`10.0.1.3`）測試**：執行 `traceroute 8.8.8.8 -n`，第 2 跳閘道為 `192.168.2.254`（跳過第一條規則，命中 `Manual-Rule` 首選出口 **WAN-2**）。
+* **日誌與計數核對**：於 **Log & Report > Forward Traffic**、**FortiView Sessions** 以及 SD-WAN 規則頁面的 **Hit Count** 與綠色 **`Selected route`** 標籤，均可確認兩台主機各自對應正確出口。
+
+##### 2. 鏈路故障容錯與復原驗證（Failover & Failback）
+
+1. **模擬 WAN-2 斷線**：至 **Network > Interfaces** 將 `WAN-2 (port2)` 狀態設為 `Down`。
+2. **自動切換（Failover）**：重新整理 SD-WAN Rule 清單，`Manual-Rule` 的綠色 `Selected route` 標籤自動從 `WAN-2` 轉移至備援成員 **`WAN-1 (port1)`**；此時從 PC3 再次執行 `traceroute 8.8.8.8 -n`，第 2 跳自動改走 `192.168.1.254`。
+3. **鏈路恢復（Failback）**：將 `WAN-2` 狀態重新設為 `Up` 後，`Manual-Rule` 自動將流量切回首選成員 `WAN-2`（PC3 第 2 跳恢復為 `192.168.2.254`）。
+
+##### 3. 底層 CLI 診斷指令
+
+```text
+FW1 # diagnose sys sdwan service 1
+
+```
+
+*(可用於檢視指定編號之 SD-WAN 規則當前的成員狀態、優先順序與連線命中情形)。*
+
+### 實務意涵與設計建議（Implications）
+
+* **由具體到廣泛的排序鐵律**：SD-WAN 規則與傳統防火牆安全策略（Security Policy）完全相同，採用「自頂向下、首條命中即停止（First Fit）」機制；若將 `Source: all` 的通用規則置於頂端，下方的特定主機或特定應用程式規則將永遠無法觸發（Shadowed Rule）。
+* **手動策略的容錯設計**：使用 `Manual` 策略時，建議在 `Interface preference` 清單中依優先順序放入多條成員（如 `WAN-2` 搭配 `WAN-1`）；若清單中僅放入單一介面（如 `PC2-Rule` 僅放 `WAN-1`），當該介面斷線時，系統會略過該規則並向下尋找下一條可用規則（如落入 `Manual-Rule` 或 `Implicit Rule`）。
+
+## SD-WAN Performance SLAs
+
+### 研究背景與核心目的（Background & Objective）
+
+* **背景脈絡**：在多 WAN 線路架構中，實體連接埠維持連線（Link-Up）並不代表網路品質良好；若線路出現高延遲、嚴重抖動或封包遺失，卻未觸發路徑切換，將嚴重影響關鍵業務（如語音、視訊或雲端應用）的使用體驗。
+* **核心目的**：解析 FortiGate **Performance SLAs（又稱 Health Check，健康檢查）** 如何持續追蹤各 SD-WAN 成員介面的**延遲（Latency）、抖動（Jitter）與封包遺失率（Packet Loss）**，並在線路劣化或中斷時自動將流量導向健康鏈路，同時配合「Update static route（更新靜態路由）」功能保持路由表潔淨。
+
+### 架構設計與偵測模式（Methodology / Detection Modes）
+
+##### 1. Performance SLA 的三大組成結構
+
+* **Link Health Monitor**：定義偵測模式（Active、Passive 或 Prefer Passive）與測試協定，判斷成員介面是否存活（Alive/Dead）。
+* **SLA Targets（服務水準目標）**：設定可接受的延遲、抖動與丟包率上限閾值；若實測數值超標，在介面上會標示為紅色（Failed to meet SLA）。
+* **Status Check（狀態檢查參數）**：定義探測間隔（Check interval，如 `500 ms`）、判定斷線的連續失敗次數（Failures before inactive，如 `5` 次），以及判定復原所需的連續成功次數（Restore link after，如 `5` 次）。
+
+##### 2. 三大健康偵測模式對比
+
+| 偵測模式 | 運作原理與流量依據 | 優缺點與適用特性 |
+| --- | --- | --- |
+| **Active（主動模式）** | 定期向設定的目標伺服器（支援雙伺服器主備配置）發送主動探測封包（Probe packets）以測量品質。 | 精確且獨立於真實業務流量，但會產生額外探測封包開銷。 |
+| **Passive（被動模式）** | 透過防火牆策略中啟用被動 WAN 健康測量的真實 TCP 連線 Session 資訊來計算網路品質。 | 零額外探測流量，但若該介面無實際使用者流量經過，則無法評估線路狀態。 |
+| **Prefer Passive（被動優先模式）** | 優先採用被動模式監測實際 TCP 流量；**若介面連續閒置達 3 分鐘（硬編碼計時器，不可修改）未偵測到 TCP 流量，自動切換為主動發送探測封包**，一旦重新偵測到 TCP 流量則立即切回被動模式。 | 兼顧節省頻寬與閒置時期的線路存活監控。 |
+
+### 關鍵機制與探測協定支援（Key Findings & Protocols）
+
+##### 1. 路由表聯動（Update Static Route）
+
+* 啟用 **Update static route** 後，當某個 SD-WAN 成員介面因健康檢查失敗而被標記為 Inactive 時，FortiOS 會自動將該介面相關的靜態路由從系統路由表（RIB）中移除；待線路連續成功探測達標並復原後，再自動將路由寫回路由表，徹底防止黑洞路由。
+
+
+##### 2. 支援的探測協定（GUI 與 CLI 差異）
+
+* **Web GUI 介面支援**：提供最常用的 3 種協定——**Ping**、**HTTP (HTTP-GET)** 與 **DNS**（查詢 A 紀錄並比對預期 IP）。
+* **底層 CLI 完整支援**：除上述 3 種外，額外支援 **TCP-echo**、**UDP-echo**、**TWAMP**（Two-Way Active Management Protocol）、**TCP-connect**（支援 `half-open` SYN/SYN-ACK 與 `half-close` FIN/FIN-ACK 兩種延遲測量法）以及 **FTP**（支援 `passive` 與 `port` 模式）。
+
+
+### 實務意涵與設計建議（Implications）
+
+* **雙探測目標備援設計**：設定 Health Check 目標伺服器時，建議配置主備兩組高可用性目標（如 `8.8.8.8` 搭配 `1.1.1.1`）；僅當兩者同時無法回應時才判定線路斷線，避免因單一遠端伺服器維護或阻擋 ICMP 而導致誤判切換。
+* **調校敏感度權衡**：縮短 `Check interval`（如設為 500ms）與降低失敗次數可加快容錯切換速度，但在線路輕微波動時易引發路由震盪（Route Flapping）；實務上應依據業務對斷線的容忍度設定合理的恢復計數器（Restore link）。
