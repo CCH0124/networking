@@ -121,7 +121,7 @@
 
 下圖為 Kurose & Ross 原文 **`Figure 6.3`**（取自早期版本線上原圖）。觀察重點為左側由 `datagram` 向下加上 `EDC`（資料段標記為 `d data bits`）並經由底部 **`bit-error prone link`** 傳輸後，於右側收到 `D'` 與 `EDC'`，再透過菱形判斷節點決定向上交付 `datagram`（`Y`）或標記 **`detected error`**（`N`）。
 
-![Errordetection and -correction scenario](images/6-3.png) Figure 6.3
+![Error-detection and -correction scenario](images/6-3.png) Figure 6.3
 
 ### 三大核心技術與演算機制（Methodology / Core Techniques）
 
@@ -250,3 +250,227 @@ CRC（Cyclic Redundancy Check，又稱 **polynomial codes 多項式碼**）將�
 * **教材範圍邊界**：
     * 本節著重直覺理解與代表演算（未深入展開多項式抽象代數與更高階的 FEC 編碼理論，延伸閱讀參考書目列有 `[Williams 1993]` 與 `[Schwartz 1980]`）。
 
+## Multiple Access Links and Protocols
+
+### 背景與多重存取核心問題（Background & Objective）
+
+* **兩種鏈路類型**：
+    1. **點對點鏈路（Point-to-point links）**：單一傳送端與單一接收端直連（代表協定如 **PPP**、**HDLC**），存取協調簡單。
+    2. **廣播鏈路（Broadcast links）**：多個傳送與接收節點**共用同一條廣播通道**（如無線區域網路 WiFi、有線區域網路 Ethernet、衛星網路、HFC 有線電視網路；區域網路 LAN 通常集中於單棟建築或校園內）。任一節點送出訊框時，其他節點都會收到副本。
+
+
+* **核心問題與人類類比**：不同於傳統電視的「單向廣播」，網路節點皆可**收發**，因此如同**雞尾酒派對（cocktail party）**或**教室**，必須靠多重存取協定（Multiple Access Protocol）決定「誰可以講話、何時講話」，避免多節點同時發送造成訊號碰撞（collision）。若無任何存取控制且碰撞後立刻重送，通道效率將趨近於 **0**。
+
+    ![Various multiple access channels](images/6-8.png)
+
+* **理想多重存取協定之四大目標（設廣播通道速率為 $R\ \text{bps}$）**：
+    1. **單一節點運作**：僅有 1 個節點有資料要送時，吞吐量可達全速 **$R\ \text{bps}$**。
+    2. **多節點公平共享**：有 $M$ 個節點同時有資料要送時，每個節點平均吞吐量可達 **$R/M\ \text{bps}$**。
+    3. **分散式（Decentralized）**：沒有會成為單點故障（single point of failure）的中央控制節點。
+    4. **簡單（Simple）**：實作成本低廉。
+
+
+### 三大類多重存取協定架構與運作機制（Methodology / Protocol Taxonomy）
+
+內容將過去 50 餘年發表的數十種多重存取協定歸納為三大類：**通道分割（Channel Partitioning）**、**隨機存取（Random Access）**與**輪流存取（Taking-Turns）**。
+
+#### 通道分割協定
+
+> **術語提醒**：為避免混淆 TDM 的「時間訊框（time frame）」與鏈路層的「訊框（frame）」，本小節中暫以 **packet** 稱呼鏈路層傳輸單元。
+
+* **TDM（Time-Division Multiplexing，分時多工）**：將時間切為固定長度的 time frame，再細分為 $N$ 個 **time slots**，依序固定分配給 $N$ 個節點（每個 slot 通常足以送出一個封包）。
+* *優點*：完全消除碰撞、絕對公平（每節點享有專屬速率 $R/N\ \text{bps}$）。
+* *缺點*：即使**只有 1 個節點**有資料，其平均速率仍被鎖死在 **$R/N\ \text{bps}$**，且每次必須等到自己的 slot 才能傳送（其餘未使用的 slot 全部閒置）。
+
+![A four-node TDM and FDM example](images/6-9.png)
+
+下圖為 Kurose & Ross 官方講義 **`Channel partitioning MAC protocols: TDMA`** 原圖（對照上圖 的 4 節點範例，此處以 **6 站點 LAN** 展示相同原理）。觀察重點為連續兩組 `6-slot frame` 中，**只有站點 `1`、`3`、`4` 有封包**（依序佔用藍、紅、綠時槽），而 **`2`、`5`、`6` 三個時槽完全空置浪費**。
+
+![TDMA 分時多工與時槽閒置示意](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTA98IAGq-UydwaIOB3BhGvB8dNO4P5S-1yDPS03Nzgz1q3oSHI4lMN1BC_&s=10) 資料來源：Slideshare
+
+這張圖直觀點出 TDM 在「流量突發且只有少數節點活躍」的環境下，頻寬利用率會大幅下降。
+
+* **FDM（Frequency-Division Multiplexing，分頻多工）**：將總速率 $R\ \text{bps}$ 的通道切分為 $N$ 個頻帶（各佔 $R/N$ 頻寬），固定指派給各節點。優缺點與 TDM 完全相同（無碰撞且公平，但單一活躍節點仍受限於 $R/N$）。TDM 與 FDM 廣泛用於行動網路、WiFi、藍牙、衛星與有線電視存取網路。
+
+下圖為 Kurose & Ross 官方講義 **`Channel partitioning MAC protocols: FDMA`** 原圖。觀察重點為左側共享電纜經頻帶切割後對應到右側 **`frequency bands`（縱軸）vs. `time`（橫軸）** 二維圖表：當 6 站點中**只有站點 `1`、`3`、`4` 有資料**時，僅對應的藍、紅、綠三條橫向頻帶有訊號，而 **`2`、`5`、`6` 頻帶在整段時間內完全閒置**。
+
+![FDMA 分頻多工與頻帶閒置示意](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSkVnc0PqB9ab6s3irKr6HWuWJqpndo-4X7i0L5ljLoHHKR9ZxF19Cmpu6x&s=10) 資料來源：SlideServe
+
+與上方 TDMA 原圖對照，兩者分別是在「**時間軸**」與「**頻率軸**」做靜態切割，因此都會面臨「閒置資源無法動態挪給活躍節點」的結構性限制。
+
+* **CDMA（Code Division Multiple Access，分碼多工）**：賦予每個節點一組**唯一的編碼（code）**來對資料位元編碼；只要編碼挑選得當且接收端知道傳送端編碼，多個節點便能**同時傳輸**而不互相干擾。CDMA 是 **3G 行動網路**的關鍵基礎（在 4G 與 5G 中已被其他技術取代；細節見早期版本第 7 章）。
+
+#### 隨機存取協定
+
+核心設計：**傳送節點永遠以通道全速 $R\ \text{bps}$ 發送**；一旦發生碰撞，各涉事節點會選擇獨立的隨機延遲時間（random delay）再行重傳，藉此讓某個節點先一步成功搶佔通道。
+
+##### (A) Slotted ALOHA
+
+![Nodes 1, 2, and 3 collide in the first slot. Node 2 finally succeeds in the fourth slot, node 1 in the eighth slot, and node 3 in the ninth slot](images/6-10.png)
+
+* **五項前提假設**：
+    1. 所有訊框長度固定皆為 **$L$ 位元**。
+    2. 時間切分為大小 **$L/R$ 秒**的時槽（slot，剛好等於傳送 1 個訊框的時間）。
+    3. 節點只能於**時槽開頭**開始傳送。
+    4. 所有節點已完成**時間同步（synchronized）**。
+    5. 若同一時槽有 2 個以上訊框碰撞，**所有節點皆可在該時槽結束前偵測到碰撞**。
+
+
+* **節點運作規則**（設定重傳機率 $p \in [0,1]$）：
+    * 有新訊框 → 等到下個 slot 開頭直接送出完整訊框。
+    * 無碰撞 → 傳送成功，可準備下一訊框。
+    * 發生碰撞 → 在每個後續 slot 以**機率 $p$ 重傳**（如同擲不公平硬幣，反面機率 $1-p$ 跳過該 slot 等下次再擲），直到成功為止。
+
+
+下圖為 Kurose & Ross **`Figure 6.10`** 原圖（摘自中文投影片）。觀察重點為橫軸第 1 至第 9 個 slot 下方的標記：**`C`（Collision 碰撞）**、**`E`（Empty 空置）** 與 **`S`（Success 成功）**——在第 1 個 slot 時 `node 1`、`2`、`3` 同時送出引發 **`C`**；第 4 個 slot 由 **`node 2`** 率先成功（`S`）；第 8 個 slot 由 **`node 1`** 成功（`S`）；第 9 個 slot 由 **`node 3`** 成功（`S`）。
+
+![Slotted ALOHA 運作示意](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSZ5-r7HQm92O-cn1p8kbQin_ktpEh2k2-1FPAbwawJK3ZjgCrfyu3O_qrt&s=10) 資料來源：Slideshare
+
+從圖中「有效 slot 僅佔 3/9、空置 3/9、碰撞 3/9」的現象，正好能理解為何課文強調效率受限於「碰撞浪費」與「全員忍住不送造成的空置」兩項損耗。
+
+---
+
+* **Slotted ALOHA 最大效率推導**：設共有 $N$ 個活躍節點，每節點於每個 slot 皆以機率 $p$ 嘗試傳送。某一個 slot 恰好只有 1 個節點成功的機率（即效率）為：
+
+$$\text{Efficiency}(N, p) = Np(1-p)^{N-1}$$
+
+
+
+對 $p$ 求最佳值 $p^*$ 後取 $N \to \infty$ 極限，最大效率為：
+
+$$\max \text{Efficiency}_{\text{Slotted ALOHA}} = \frac{1}{e} \approx 0.37$$
+
+也就是說，大量節點同時飽和傳送時，**最高僅有 37% 的 slot 做有用功**（另有約 **37% 空置**、**26% 碰撞**）。例如一條 100 Mbps 的 Slotted ALOHA 系統，長期總有效吞吐量仍**低於 37 Mbps**。
+
+##### (B) Pure ALOHA
+
+![Interfering transmissions in pure ALOHA](images/6-11.png)
+
+由 Norman Abramson 於 1970 年提出（最初的 ALOHAnet 無線封包網路，後來直接啟發了 Bob Metcalfe 設計乙太網路的 CSMA/CD）。
+
+* **無須時槽同步、完全分散式**：新訊框抵達時**立刻**送出完整訊框。若發生碰撞，待該訊框送完後，立刻以機率 $p$ 重傳，或等待 **1 個訊框傳輸時間**（之後再以機率 $p$ 傳送、或以機率 $1-p$ 再等 1 個訊框時間）。
+* **碰撞脆弱期（Vulnerable period）與最大效率**：以訊框傳輸時間為單位時間 `1`，設節點 $i$ 於 $t_0$ 開始傳送，欲避免碰撞，其他節點不能在 **$[t_0 - 1,\ t_0]$**（會撞到前端）也不能在 **$[t_0,\ t_0 + 1]$**（會撞到後端）開始傳輸。故成功機率變為 $p(1-p)^{2(N-1)}$，取極限得最大效率：
+
+$$\max \text{Efficiency}_{\text{Pure ALOHA}} = \frac{1}{2e} \approx 0.18$$
+
+    **恰好只有 Slotted ALOHA 的一半**——這正是省去時槽同步所付出的代價。
+
+下圖為 Kurose & Ross 官方講義 **`Pure (unslotted) ALOHA`** 原圖（對應課本 `Figure 6.11`）。觀察重點為時間軸上 `t0-1`、`t0`、`t0+1` 區間：中間黃色 **`node i frame`** 若要成功，左側綠色訊框（起點落在 $[t_0-1, t_0]$，`will overlap with start of i's frame`）與右側紫色訊框（起點落在 $[t_0, t_0+1]$，`will overlap with end of i's frame`）皆不能發生。
+
+![](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSItKxNvLtps8x96KdXVhT2p2WOUigwIzOGzzHJZMur9KMvbSDf8x40jmdf&s=10)
+
+圖中脆弱區間總長度為 **2 個訊框時間**（相較於 Slotted ALOHA 的 1 個時槽），直觀解釋了為何最大吞吐率直接折半為 $1/(2e)$。
+
+
+##### (C) CSMA 與 CSMA/CD（載波感測多重存取／碰撞偵測）
+
+在 ALOHA 中，節點不顧他人是否正在說話就逕自發送（如同雞尾酒派對上粗魯插嘴的人）。**CSMA** 與 **CSMA/CD** 引入兩條禮貌對話規則：
+
+1. **先聽後說（Listen before speaking / Carrier sensing）**：傳送前先偵測通道；若有人正在傳送，等待通道閒置後才開始。
+2. **聽到別人插話就停下（Collision detection）**：傳送過程中持續監聽通道；若偵測到他人干擾訊號，立刻**中止傳送**，避免浪費通道送完已損毀的封包。
+
+* **為何「先聽後說」仍會發生碰撞？** 根本原因在於**傳播延遲（propagation delay）**。
+
+
+下圖為 Kurose & Ross 官方講義 **`CSMA collisions`** 時空圖。觀察重點為橫軸 **`space`（沿線性匯流排排列的 `A`、`B`、`C`、`D` 四個節點）** 與向下遞增的縱軸 **`time`**：節點 `B` 於 **`t0`** 開始傳送黃色訊框，但因傳播延遲尚未抵達 `D`，`D` 在 **`t1`** 誤以為通道閒置而送出紅色訊框；兩者於中間棋盤紋區域相撞，且因**未做碰撞偵測**，`B` 與 `D` 仍將整份無用封包全部送完。
+
+![CSMA 傳播延遲碰撞](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRzlJp2fKPVcchJ9UV6J3GwYDr8pkVrZTsEeVeOMxQ7DFmoTacrr7_9Er-9&s=10) 資料來源：www.cs.umd.edu
+
+接著比較加上「碰撞偵測」後的差異。
+
+
+下圖為 Kurose & Ross 官方講義 **`CSMA/CD collision detection`** 時空圖。觀察重點與上圖完全相同的 `A`、`B`、`C`、`D` 與 `t0`、`t1` 情境，但多了兩條指向黃紅交界處的箭頭 **`collision detect/abort time`**：一旦 `D` 與 `B` 各自在傳送途中偵測到對方干擾能量，便立刻中止傳送（abort），大幅縮短通道浪費時間。
+
+![CSMA with collision detection](images/6-13.png)
+
+* **CSMA/CD 網卡五步驟運作流程**：
+    1. 自網路層取得資料報，組裝鏈路層訊框並放入網卡緩衝區。
+    2. 感測通道：若**閒置**（無訊號能量）則開始傳送；若**忙碌**則等到偵測無能量後再開始。
+    3. 傳送期間持續監測是否出現來自其他網卡的訊號能量。
+    4. 若完整送完皆未偵測到他方能量 → **成功結束**；否則立即**中止（abort）**。
+    5. 中止後等待一段**隨機時間**，返回**步驟 2**。
+
+
+* **二元指數退避演算法（Binary Exponential Backoff）**：Ethernet 與 DOCSIS 皆採此法決定步驟 5 的隨機等待時間。當某訊框已連續發生 **$n$ 次碰撞**時：
+    * 節點自集合 **$\{0, 1, 2, \dots, 2^n - 1\}$** 中等機率隨機抽選整數 $K$（**$n$ 上限鎖定在 10**，故最大集合為 $\{0, 1, \dots, 1023\}$）。
+    * 在 Ethernet 中，實際等待時間為 **$K \times 512\ \text{bit times}$**（即傳送 $512$ 位元所需的時間；例如在 **100 Mbps** Ethernet 下 $512\ \text{bit times} = 5.12\ \mu\text{s}$）。
+    * *範例*：$n=1 \Rightarrow K \in \{0, 1\}$；$n=2 \Rightarrow \{0, 1, 2, 3\}$；$n=3 \Rightarrow \{0, \dots, 7\}$；$n \ge 10 \Rightarrow \{0, \dots, 1023\}$。
+    * *無記憶特性*：每當節點準備傳送**全新訊框**時，皆重新跑 CSMA/CD 而不計入近期碰撞紀錄，因此新訊框可能在舊節點退避期間「搶先插隊成功」。
+
+
+* **CSMA/CD 近似效率公式**：設 $d_{\text{prop}}$ 為任意兩張網卡間的最大傳播時間，$d_{\text{trans}}$ 為傳送最大尺寸訊框的傳輸時間（**10 Mbps Ethernet 約為 1.2 ms**），則：
+
+$$\text{Efficiency}_{\text{CSMA/CD}} = \frac{1}{1 + 5 \cdot \frac{d_{\text{prop}}}{d_{\text{trans}}}}$$
+
+
+* 當 **$d_{\text{prop}} \to 0$**（碰撞立刻被察覺、幾乎不浪費通道）或 **$d_{\text{trans}} \to \infty$**（搶到通道後長時間做有用傳輸）時，效率皆趨近於 **1**。
+
+
+#### 輪流存取協定
+
+隨機存取協定雖滿足「單一節點全速 $R$」，但無法保證「$M$ 個節點各得近 $R/M$」。輪流存取協定即為同時兼顧兩者而設計，代表為 **Polling** 與 **Token Passing**：
+
+* **輪詢協定（Polling）**：指定一台控制節點（controller / master node）**以**循環（round-robin）順序點名各節點，通知對方最多可傳送幾個訊框（透過通道靜默判斷該節點已傳完）。
+    * *優點*：消除碰撞與空置時槽，效率高。
+    * *缺點*：（1）**輪詢延遲（polling delay）**——即使只有 1 個節點活躍，控制節點仍須逐一點名其餘閒置節點，導致實際速率**低於 $R\ \text{bps}$**；（2）**單點故障**——控制節點當機即全網癱瘓。
+    * *實務範例*：**藍牙（Bluetooth）**，由 piconet 中央控制器輪詢管理最多 8 台活躍設備。
+
+
+下圖為 Kurose & Ross 官方講義 **`"Taking Turns" MAC protocols — Polling`** 原圖。觀察重點為右側 **`master`** 主動送出 **`poll`** 訊息逐一邀請左側 **`slaves`** 傳輸 **`data`**，下方列出三大考量：`polling overhead`、`latency` 與 `single point of failure (master)`。
+
+![Polling 輪詢架構與風險示意](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTlrRvV9fSatHTKR9vNwsJNtF_NdzOX-JJihmA4ba4wnJ49yPZ6QfSLP0xX&s=10) 資料來源：SlideServe
+
+接下來對比去中心化的「權杖傳遞」做法，觀察單點故障如何從「控制器」轉移為「環上任一節點與權杖本身」。
+
+
+* **權杖傳遞協定（Token Passing）**：沒有控制節點，改由一個稱為 **token（權杖）** 的小型特殊訊框依固定順序循環傳遞（$1 \to 2 \to \dots \to N \to 1$）。節點收到 token 後，若有資料則送出不超過上限數量的訊框再往下傳；若無資料則立刻轉交。
+    * *優點*：**分散式**且高效率。
+    * *缺點*：（1）**單一節點故障**可能導致整個通道崩潰；（2）若某節點意外漏放 token，須啟動**復原程序**重新產生並流通。
+    * *實務範例*：**FDDI**（`[Jain 1994]`）與 **IEEE 802.5 Token Ring**（`[IEEE 802.5 2012]`）。
+
+
+下圖為 Kurose & Ross 官方講義 **`"Taking Turns" MAC protocols — Token passing`** 原圖。觀察重點為環狀拓撲上綠色 **`T`（token）** 順時針／逆時針依序傳遞，左側節點標示 **`(nothing to send)`** 會立即轉交，下方節點持有權杖時才送出藍色 **`data`**；考量點同樣包含 `token overhead`、`latency` 與 `single point of failure (token)`。
+
+![Token Passing 權杖環狀傳遞示意](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTp7g7447PslIRS_5-6dIpIIm1W_GO2QA8q6fFU4UEiibovq1kMfWrWwrI&s=10) 資料來源：SlideServe
+
+#### 綜合實戰案例：DOCSIS 有線電視存取協定
+
+**DOCSIS**（`[DOCSIS 3.1 2014]`）連接數千台住家 **cable modem** 與電信頭端的 **CMTS**（Cable Modem Termination System），其精妙之處在於**同時整合了通道分割（FDM＋類 TDM）、集中排程（類 Polling）與隨機存取（含二元指數退避）三大類技術**：
+
+* **FDM 切分上下行頻帶**：
+    * **下行（CMTS → modem）**：每通道寬度 **`24 MHz–192 MHz`**，最高吞吐量約 **`1.6 Gbps`**；因僅有 CMTS 單一發送端，**不存在多重存取碰撞問題**。
+    * **上行（modem → CMTS）**：每通道寬度 **`6.4 MHz–96 MHz`**，最高吞吐量約 **`1 Gbps`**；多台數據機共用同頻帶，會發生碰撞。
+
+
+* **類 TDM／集中排程（`MAP` 與 `mini-slots`）**：每條上行通道在時間上切出多段 **mini-slots**。CMTS 在下行通道廣播 **`MAP` 控制訊息**，明確指派某段時間 $[t_1, t_2]$ 內「哪一台數據機可在哪幾個 mini-slot 傳送資料」，因此**已指派的資料 mini-slot 不會發生碰撞**。
+* **隨機存取申請（`mini-slot-request frames`）**：CMTS 藉由特定保留區間的 **mini-slot-request frames** 得知誰有資料要送。數據機以**隨機存取**方式送出申請（可能碰撞）；由於數據機**無法感測上行通道是否忙碌，也無法直接偵測碰撞**，只能藉由「下一則下行控制訊息未收到核准」來**推論碰撞**，並使用**二元指數退避**延後重送申請。
+* *低負載捷徑*：當上行流量很低時，數據機可直接於原本用來申請的 mini-slot 內傳送資料訊框，省去等待分配的延遲。
+
+
+下圖觀察重點為左側頭端 **`CMTS`** 與右側住家 **`cable modems`** 之間的兩條寬箭頭：上方 **`Downstream channel i`** 攜帶標示區間 $[t_1, t_2]$ 的 **`MAP frame`**；下方 **`Upstream channel j`** 在時間段 $[t_1, t_2]$ 則清楚切分為兩區——前段為競爭申請用的 **`Minislots containing minislot request frames`**，後段為保證無碰撞的 **`Assigned minislots containing cable modem upstream data frames`**。
+
+![Upstream and downstream channels between CMTS and cable modems](images/6-14.png)
+
+### 各類協定效能與特性總比較（Key Findings & Comparison）
+
+| 類別／協定 | 核心機制 | 單一節點吞吐 | 多節點（$M$）表現與上限效率 | 去中心化 | 主要缺點／限制 | 代表技術／場域 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **通道分割：TDM／FDM** | 靜態切分時槽／頻帶 | **$R/N$**（浪費） | 公平、無碰撞，但各限 $R/N$ | —（需靜態配置） | 單節點閒置頻寬浪費 | 蜂巢、衛星、DOCSIS（FDM） |
+| **通道分割：CDMA** | 每節點唯一正交編碼 | 可同時並發 | 編碼得當可抗干擾並發 | 是 | 編碼管理與系統複雜 | 3G 行動網路 |
+| **隨機存取：Pure ALOHA** | 隨時即送、撞後隨機等 | **$R$** | 最大效率 **$1/(2e) \approx 18\%$** | **是** | 脆弱期達 2 倍訊框時間 | 早期 ALOHAnet |
+| **隨機存取：Slotted ALOHA** | 時槽開頭送、機率 $p$ 重送 | **$R$** | 最大效率 **$1/e \approx 37\%$**（37% 空／26% 撞） | 需時槽同步 | 碰撞與空置損耗高 | 早期衛星、部分 IoT |
+| **隨機存取：CSMA/CD** | 先聽後說＋撞即停＋指數退避 | **$R$** | $\frac{1}{1 + 5(d_{\text{prop}}/d_{\text{trans}})}$ | **是** | 受限傳播延遲；**無線網路難適用** | 傳統有線共享 Ethernet |
+| **輪流存取：Polling** | 主節點循環點名 | **略小於 $R$**（輪詢延遲） | 高效率、無碰撞、近 $R/M$ | **否**（主節點單點故障） | 輪詢開銷＋主控端風險 | Bluetooth（piconet） |
+| **輪流存取：Token Passing** | 環上固定順序傳遞 token | **略小於 $R$**（傳遞延遲） | 高效率、無碰撞、近 $R/M$ | **是** | 單節點／token 遺失須復原 | FDDI、IEEE 802.5 |
+
+---
+
+### 實務意涵、技術權衡與考前筆記速查（Implications & Study Notes）
+
+* **為何沒有「通吃所有場景」的單一協定？**
+    * **高負載 vs. 低負載權衡**：通道分割在高負載均勻分布時表現最穩健（零碰撞、公平）；隨機存取在低負載突發流量下最佳（零等待、全速 $R$）；輪流存取折衷兩者，但須承受控制訊框開銷與單點／掉權杖復原成本。
+    * **實體層決定可行性**：**DOCSIS** 因為上行無法載波感測，不能用 CSMA/CD，故混合 FDM＋MAP 排程＋退避申請；**WiFi 無線網路**（第 7.3.1 節預告）因自身發射功率遠大於接收訊號且存在「隱藏終端（hidden terminal）」問題，也無法實作 CSMA/CD，因而改採 **CSMA/CA（碰撞避免）**。
+
+
+* **跨章節延伸連結**：
+    * 在 6.4 節的交換式乙太網路（Switched Ethernet）全面取代共用匯流排與 hub 之後，點對點全雙工鏈路大幅減少甚至消除了碰撞，但 CSMA/CD、退避與隨機存取的觀念依然活躍於 WiFi、4G/5G 控制平面與 DOCSIS 中。
