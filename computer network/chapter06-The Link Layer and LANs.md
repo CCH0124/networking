@@ -374,7 +374,7 @@ $$\max \text{Efficiency}_{\text{Pure ALOHA}} = \frac{1}{2e} \approx 0.18$$
 
 下圖為 Kurose & Ross 官方講義 **`CSMA collisions`** 時空圖。觀察重點為橫軸 **`space`（沿線性匯流排排列的 `A`、`B`、`C`、`D` 四個節點）** 與向下遞增的縱軸 **`time`**：節點 `B` 於 **`t0`** 開始傳送黃色訊框，但因傳播延遲尚未抵達 `D`，`D` 在 **`t1`** 誤以為通道閒置而送出紅色訊框；兩者於中間棋盤紋區域相撞，且因**未做碰撞偵測**，`B` 與 `D` 仍將整份無用封包全部送完。
 
-![CSMA 傳播延遲碰撞](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRzlJp2fKPVcchJ9UV6J3GwYDr8pkVrZTsEeVeOMxQ7DFmoTacrr7_9Er-9&s=10) 資料來源：www.cs.umd.edu
+![CSMA 傳播延遲碰撞](images/6-12.png) 資料來源：www.cs.umd.edu
 
 接著比較加上「碰撞偵測」後的差異。
 
@@ -446,9 +446,6 @@ $$\text{Efficiency}_{\text{CSMA/CD}} = \frac{1}{1 + 5 \cdot \frac{d_{\text{prop}
 * **隨機存取申請（`mini-slot-request frames`）**：CMTS 藉由特定保留區間的 **mini-slot-request frames** 得知誰有資料要送。數據機以**隨機存取**方式送出申請（可能碰撞）；由於數據機**無法感測上行通道是否忙碌，也無法直接偵測碰撞**，只能藉由「下一則下行控制訊息未收到核准」來**推論碰撞**，並使用**二元指數退避**延後重送申請。
 * *低負載捷徑*：當上行流量很低時，數據機可直接於原本用來申請的 mini-slot 內傳送資料訊框，省去等待分配的延遲。
 
-
-下圖觀察重點為左側頭端 **`CMTS`** 與右側住家 **`cable modems`** 之間的兩條寬箭頭：上方 **`Downstream channel i`** 攜帶標示區間 $[t_1, t_2]$ 的 **`MAP frame`**；下方 **`Upstream channel j`** 在時間段 $[t_1, t_2]$ 則清楚切分為兩區——前段為競爭申請用的 **`Minislots containing minislot request frames`**，後段為保證無碰撞的 **`Assigned minislots containing cable modem upstream data frames`**。
-
 ![Upstream and downstream channels between CMTS and cable modems](images/6-14.png)
 
 ### 各類協定效能與特性總比較（Key Findings & Comparison）
@@ -470,7 +467,607 @@ $$\text{Efficiency}_{\text{CSMA/CD}} = \frac{1}{1 + 5 \cdot \frac{d_{\text{prop}
 * **為何沒有「通吃所有場景」的單一協定？**
     * **高負載 vs. 低負載權衡**：通道分割在高負載均勻分布時表現最穩健（零碰撞、公平）；隨機存取在低負載突發流量下最佳（零等待、全速 $R$）；輪流存取折衷兩者，但須承受控制訊框開銷與單點／掉權杖復原成本。
     * **實體層決定可行性**：**DOCSIS** 因為上行無法載波感測，不能用 CSMA/CD，故混合 FDM＋MAP 排程＋退避申請；**WiFi 無線網路**（第 7.3.1 節預告）因自身發射功率遠大於接收訊號且存在「隱藏終端（hidden terminal）」問題，也無法實作 CSMA/CD，因而改採 **CSMA/CA（碰撞避免）**。
-
-
 * **跨章節延伸連結**：
     * 在 6.4 節的交換式乙太網路（Switched Ethernet）全面取代共用匯流排與 hub 之後，點對點全雙工鏈路大幅減少甚至消除了碰撞，但 CSMA/CD、退避與隨機存取的觀念依然活躍於 WiFi、4G/5G 控制平面與 DOCSIS 中。
+
+## Switched Local Area Networks
+
+### 背景與核心問題（Background & Objective）
+
+* **交換式區域網路的定位（對應下圖）**：現代機構網路常採階層式交換架構（如下圖以 **4 台交換器**互連 3 個部門、2 台伺服器與 1 台路由器）。由於鏈路層交換器運作於 **Layer 2**，它們交換的是**鏈路層訊框（frames）**而非網路層資料報，**不辨識 IP 位址**，也不執行 OSPF 等路由演算法，而是完全依據**鏈路層（MAC）位址**轉送訊框。
+
+![An institutional network connected together by four switches](images/6-15.png)
+
+* **本節欲解決的四大核心問題**：
+    1. **雙層定址與轉譯**：既然網路層已有 IP 位址，為何鏈路層仍需 MAC 位址？如何透過 **ARP** 完成同網段與跨子網路的位址轉譯？
+    2. **主流有線標準**：稱霸有線 LAN 近半世紀的 **Ethernet** 訊框結構、服務模型與演進常數為何？
+    3. **無碰撞自學習轉送**：交換器如何在「免人工設定」的前提下自動學習拓撲、過濾流量，並與路由器劃分適用邊界？
+    4. **邏輯隔離與彈性擴展**：如何在單一實體交換架構上切分廣播域、提升埠利用率，並跨多台交換器串接虛擬區域網路（**VLAN／IEEE 802.1Q**）？
+
+
+### 核心協定架構與運作機制（Methodology / Protocol Architecture）
+
+#### 鏈路層定址與 ARP 解析機制
+
+##### (A) MAC 位址核心特性 (Link-Layer Addressing and ARP)
+
+![Each interface connected to a LAN has a unique MAC address](images/6-16.png)
+
+* **歸屬對象**：真正擁有 MAC 位址的不是主機或路由器本體，而是它們的**網路介面卡（adapters / interfaces）**。因此多介面的路由器同時擁有多組 IP 與多組 MAC 位址。
+* **交換器透明性**：鏈路層交換器連接主機與路由器的介面**沒有 MAC 位址**，因為交換器須對主機與路由器保持透明（transparent），傳送端無須將訊框定址給中繼交換器。
+* **格式與配發機制**：又稱 LAN 位址或實體位址，多數 LAN（Ethernet、802.11）長度為 **6 bytes（48 bits）**，共 **$2^{48}$** 組可能位址，常以十六進位成對表示（如 `49-BD-D2-C7-56-2A`）。空間由 **IEEE** 統一管理：網卡製造商付費購買含 **$2^{24}$** 組位址的區塊（IEEE 固定**前 24 bits**，廠商自行分配唯一**後 24 bits**）。雖原設計為永久燒錄，現今已可透過軟體修改。
+* **經典類比（MAC vs. IP）**：
+    * **MAC 位址** ≈ **社會安全碼／身分證字號**：**平面結構（flat）**，無論設備搬到哪裡都不改變。
+    * **IP 位址** ≈ **郵政地址**：**階層結構（hierarchical）**，設備移往不同網路時必須重新指派。
+* **MAC 廣播位址**：48 個連續的 `1`，十六進位寫作 **`FF-FF-FF-FF-FF-FF`**，用以通知同一 LAN 上所有介面卡接收並處理該訊框。
+
+##### (B) 位址解析協定 ARP（`RFC 826`）
+
+* **功能邊界（ARP vs. DNS）**：ARP 負責將 **IP 位址轉譯為 MAC 位址**，但**僅限解析「同一子網路（same subnet）」內的主機與路由器介面**（若加州節點試圖用 ARP 查詢密西西比節點，ARP 會回傳錯誤；對照 DNS 可解析全球任一主機名稱）。
+* **ARP Table**：每台主機與路由器記憶體中皆維護一張表，記錄 `IP 位址`、`MAC 位址` 與 **`TTL`（存活時間）**，典型逾期刪除時間為 **20 分鐘**（因此斷線主機的紀錄會自動清除）。
+
+    ![A possible ARP table in 222.222.222.220](images/6-18.png)
+
+* **查詢與回應流程（Plug-and-play）**：
+    
+    ![Each interface on a LAN has an IP address and a MAC address](images/6-17.png)
+
+    1. 若傳送端（如 `222.222.222.220`）的 ARP 表查無目標（`222.222.222.222`），便建立 **ARP 查詢封包**（含收發雙方 IP／MAC 欄位；查詢與回應封包格式相同），裝入目的 MAC 為 **`FF-FF-FF-FF-FF-FF`** 的**廣播訊框**送入子網路（宛如在辦公室大喊詢問特定座位者的身分證字號）。
+    2. 同網段所有網卡收到廣播訊框後皆將 ARP 封包交給各自的 ARP 模組比對 IP。
+    3. 只有 IP 相符的目標主機以標準單播訊框（unicast frame）回傳 **ARP 回應封包**（帶入自身 MAC）；查詢端收到後更新 ARP 表，隨即將真正資料報封裝寄出。
+
+
+* **協定分層歸屬（考點）**：ARP 封包封裝在鏈路層訊框內（架構位於 L2 之上），卻同時攜帶 L2（MAC）與 L3（IP）位址，因此教科書指出 ARP **橫跨鏈路層與網路層邊界**，無法僵硬歸入單一分層。
+
+##### (C) 跨子網路傳送資料報（Sending a Datagram off the Subnet）
+
+![Two subnets interconnected by a router](images/6-19.png)
+
+設 **Subnet 1（`111.111.111/24`）** 與 **Subnet 2（`222.222.222/24`）** 透過一台雙介面路由器相連（故該路由器有 **2 個 IP、2 個 ARP 模組、2 張網卡／MAC**）。當主機 `111.111.111.111` 傳送 IP 資料報給 `222.222.222.222` 時：
+
+1. **第一跳（Subnet 1 → 路由器）**：IP 資料報的目的 IP 填入最終目的地 **`222.222.222.222`**，但訊框的目的 MAC 必須填入第一跳路由器介面 **`111.111.111.110`** 的 MAC（原文為 **`E6-E9-00-17-BB-4B`**，由主機透過 ARP 取得）。
+2. **路由器查表轉送**：路由器在 Subnet 1 介面收下訊框後，萃取 IP 資料報交給網路層，查轉送表得知應從介面 **`222.222.222.220`** 送出。
+3. **第二跳（路由器 → Subnet 2 目標主機）**：路由器透過 Subnet 2 的 ARP 模組取得 **`222.222.222.222`** 的 MAC，重新封裝為**全新的鏈路層訊框**（來源 MAC＝路由器 Subnet 2 介面、目的 MAC＝最終主機 MAC），送往目的主機。
+
+> **核心鐵律**：跨路由器傳輸時，**IP 來源／目的位址全程不變**；**MAC 來源／目的位址則在每一跳（每個子網路）重新改寫**。
+
+#### Ethernet 演進、訊框結構與標準體系（Ethernet）
+
+* **拓撲演進與 CSMA/CD 退場**：
+    * 早期：同軸電纜**匯流排拓撲（bus topology）**（由 Metcalfe 與 Boggs 設計）。
+    * 1990 年代末：改為**集線器星狀拓撲（hub-based star）**，但 **Hub 屬 Layer 1 實體層設備**，僅逐位元再生放大並送往所有其他埠，本質仍是會碰撞的廣播 LAN。
+    * 2000 年代初至今：中心改為**交換器（switch-based star）**，搭配點對點全雙工鏈路與儲存轉送（store-and-forward）協調，**完全沒有碰撞，因此在純交換式全雙工 Ethernet 中實際上已不再需要 CSMA/CD MAC 協定**。
+    * **近 50 年唯一不變的核心（`[Metcalfe 2025]`）**：儘管速率暴增超過三個數量級、實體介質百花齊放，**Ethernet 訊框格式**始終維持一致。
+
+
+* **Ethernet 訊框六大欄位**：
+
+```
++--------------+-----------+-----------+---+----------------- ... -----+-------+
+|              |   Dest.   |  Source   |   |                           |       |
+|   Preamble   |  address  |  address  |   |          Data             |  CRC  |
+|              |           |           | | |                           |       |
++--------------+-----------+-----------+-+-+----------------- ... -----+-------+
+                                         |
+                                       Type
+```
+
+| 欄位名稱 | 長度 | 核心功能與細節 |
+| --- | --- | --- |
+| **Preamble（前導碼）** | **8 bytes** | 前 7 bytes 為 `10101010`（喚醒接收端並同步雙方時脈漂移）；第 8 byte 為 `10101011`（最後兩個連續 `1` 提醒「正式資料開始」） |
+| **Destination address** | **6 bytes** | 目的網卡 MAC（或廣播 `FF-FF-FF-FF-FF-FF`）；不符則網卡直接丟棄 |
+| **Source address** | **6 bytes** | 傳送端網卡 MAC |
+| **Type** | **2 bytes** | 多工辨識上層協定（如 IP、IPX、AppleTalk，或 **ARP 專用代碼 `0806` 十六進位**）；功能類比 IP 的 `Protocol` 與傳輸層 `Port` |
+| **Data** | **46–1,500 bytes** | 裝載 IP 資料報；**MTU = 1,500 bytes**（超過須做 IP 分片）；**最小 46 bytes**（不足須填充 stuffing，交給網路層後依 IP 標頭長度欄位去除填充） |
+| **CRC** | **4 bytes** | 32 位元循環冗餘檢查，供接收端網卡偵測位元錯誤 |
+
+下圖對應上圖的 Ethernet 訊框結構。觀察重點為底部色塊的位元組長度排列：左側將 8 bytes 的前導區細分為 **`Preamble (7)` ＋ `SFD (1)`**（對應課文前 7 bytes `10101010` 與第 8 byte `10101011`），接著依序為 **`DA (6)`**、**`SA (6)`**、**`Type (2)`**、綠色資料區（**`LLC`＋`PAD`**，合計 46–1,500 bytes），以及最右側的 **`FCS (4 bytes)`**（即 32-bit CRC）。
+
+![Ethernet 訊框結構與各欄位位元組長度](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQe4b2NPMZ5Pvi_uJHEY6yh12nxGXFGYBxA2cKskluqQ1IO2fWROjsEB2o&s=10) 資料來源：Medium
+
+留意圖中 `Preamble`（7 bytes）與 `SFD`（Start Frame Delimiter，1 byte）合併即為課本 `Figure 6.20` 所稱的 8-byte `Preamble`，而 `FCS`（Frame Check Sequence）即為課本的 4-byte `CRC`。
+
+
+* **服務模型（兩大特點）**：
+    1. **無連線（Connectionless）**：收發網卡事前不做交握（類比 IP 與 UDP）。
+    2. **不可靠（Unreliable）**：接收網卡執行 CRC 檢查，通過不送 ACK、失敗不送 NAK 而是**直接丟棄訊框**；優點是簡單低成本，代價是交付給網路層的資料報流可能出現缺口（交由上層 TCP 補齊）。
+
+* **IEEE 802.3 標準體系**：
+    * 命名規律：**`<速率><BASE>-<物理介質>`**，例如 `10BASE-T`、`10BASE-2`、`100BASE-T`、`1000BASE-T`（雙絞線）、`1000BASE-SX / LX / LX10 / BX10`（光纖）、`1000BASE-CX`（銅纜）、`10GBASE-T`、`40GBASE-T`，現今高速標準已推進至 **10、40、100、200 與 400 Gbps**。
+    * **`BASE`** 代表基頻（baseband，物理介質僅承載 Ethernet 流量）；**`T`** 通常指雙絞線銅纜（twisted-pair）。傳輸距離從雙絞線的數十公尺，延伸至光纖的數十公里。
+    * 下圖核心觀念：**共用同一套鏈路層（MAC 協定與訊框格式），底層對應多種不同的實體層**。
+
+        ![100 Gbps Ethernet standards: A common link layer, different physical layers](images/6-21.png)
+
+#### 鏈路層交換器：轉送、過濾與自學習（Link-Layer Switches）
+
+* **基本角色與緩衝**：交換器接收訊框並轉送至輸出鏈路；當輸入流量短暫超過某輸出埠速率時，透過輸出介面緩衝區（buffers）暫存。
+* **轉送與過濾規則（Forwarding & Filtering）**：交換器維護 **Switch Table**，每筆紀錄包含三項：**`(1) MAC 位址`、` (2) 對應交換器介面`、`(3) 寫入時間戳`**。當目的 MAC 為 `DD-DD-DD-DD-DD-DD` 的訊框從介面 **`x`** 抵達時，有**三種處理情境**：
+    
+    ![Portion of a switch table for the uppermost switch in Figure 6.15](images/6-22.png)
+
+    1. **表內查無該目的 MAC**：**廣播／泛洪（flood）**副本至**除 `x` 以外的所有介面**。
+    2. **表內紀錄對應到同介面 `x`**：代表目標與來源在同一網段，無須跨埠轉送 → 執行**過濾（filtering）直接丟棄**。
+    3. **表內紀錄對應到另一介面 `y`（$y \neq x$）**：執行**轉送（forwarding）**，精準送入介面 `y` 的輸出緩衝區。
+
+
+* **自學習演算法（Self-Learning）**：無須管理員手動設定，具備隨插即用（plug-and-play）**與**全雙工（full-duplex）特性：
+
+    ![Switch learns about the location of an adapter with address 01-12-23-34-45-56](images/6-23.png)
+    1. 初始時 Switch Table 為空。
+    2. 每當某介面收到訊框，便將訊框的 **`來源 MAC 位址`、`進入介面編號`、`當前時間`** 寫入表中（例如 `Figure 6.23` 於 `9:39` 從介面 `2` 收到來源 `01-12-23-34-45-56` 即新增紀錄）。
+    3. 若超過老化時間（aging time）未再收到該來源 MAC 的任何訊框，自動將該筆紀錄刪除（例如老化時間設為 **60 分鐘**，`9:32` 的紀錄若至 `10:32` 無更新便清除，方便更換電腦／網卡）。
+
+
+* **鏈路層交換三大優勢**：
+    1. **消除碰撞（Elimination of collisions）**：無 Hub 的純交換網路不因碰撞浪費頻寬；最大總聚合吞吐量等於**所有交換器介面速率的總和**。
+    2. **異質鏈路整合（Heterogeneous links）**：各埠彼此隔離，同一台交換器可混接不同速率與介質（例如 `1 Gbps 1000BASE-T` 銅線、`100 Mbps 100BASE-FX` 光纖與 `100BASE-T` 共存），極適合新舊設備並用。
+    3. **簡化維運管理（Management）**：可偵測並於內部切斷持續亂發訊框的異常網卡（**jabbering adapter**）；單一網路線斷裂僅影響該台主機（告別同軸電纜時代「趴地查線」）；並能蒐集頻寬、碰撞率與流量統計。
+
+* **資安專欄（*Focus on Security*：Switch Poisoning）**：相較於 Hub 與 WiFi，交換器僅將已知單播訊框送給目標埠，因此較難被旁聽嗅探；但攻擊者仍可嗅探「查無紀錄而被廣播的訊框」與 `FF-FF-FF-FF-FF-FF` 廣播訊框，甚至發動 **交換器下毒（switch poisoning，`[Skoudis 2006]`）**——大量發送偽造來源 MAC 塞爆 Switch Table，擠掉合法主機紀錄，迫使交換器退化為將多數訊框廣播出去以利攔截。
+
+#### 虛擬區域網路 VLAN 與 IEEE 802.1Q（Virtual Local Area Networks (VLANs)）
+
+* **傳統實體階層式交換網路的三大痛點**：
+    
+    ![](images/6-15.png)
+
+    1. **缺乏流量隔離（Lack of traffic isolation）**：ARP、DHCP 與未知單播等廣播訊框仍會傳遍整座機構網路，拖累效能且有隱私風險（如高階主管流量可能被其他部門嗅探）。
+    2. **交換器使用缺乏效率（Inefficient use of switches）**：若有 10 個少於 10 人的小部門，為隔離流量得買 10 台獨立交換器，而無法共用單台 96 埠交換器。
+    3. **使用者異動管理困難（Managing users）**：員工換部門須重拉實體線路；若員工同時隸屬兩部門則更難處理。
+
+
+* **基於連接埠的 VLAN（Port-based VLAN，`Figure 6.25`）**：
+    ![ A single switch with two configured VLANs](images/6-25.png)
+
+    * 透過軟體將單一實體交換器的連接埠分組，**每組構成獨立廣播域（broadcast domain）**，硬體只允許同 VLAN 連接埠互通。
+    * 原文範例（`Figure 6.25`）：單台 16 埠交換器將 **Port 2–8 設為 EE VLAN**、**Port 9–15 設為 CS VLAN**（Port 1、16 未指派）。若 Port 8 使用者轉調至 CS，管理員僅需改軟體設定即可，完全免重拉線。
+    * **跨 VLAN 互通機制**：完全隔離後，若 EE 需傳送資料報給 CS，可將交換器某一埠（如 Port 1）接至**外部路由器**並設為同時屬於 EE 與 CS VLAN（資料報路徑：EE VLAN → 路由器 → CS VLAN）；實務上廠商多直接提供**整合 VLAN 交換器與路由器的單一設備**（即三層交換器）。
+
+
+下圖展示多個虛擬區域網路（`VLAN0`、`VLAN1`、`VLAN2`）跨越三台實體交換器（`SW0`、`SW1`、`SW2`）的邏輯分組概念，並由頂端 `SW0` 銜接右側 **`Router A`** 負責跨 VLAN 與對外路由。觀察重點在於**虛線框定的邏輯廣播域已不再受限於單一實體交換器邊界**（例如 `VLAN0` 同時包含 `SW0` 上的 `PC0/PC1` 與 `SW1` 上的 `PC4/PC5`；`VLAN2` 則橫跨 `SW1` 與 `SW2`）。
+
+![跨交換器 VLAN 邏輯分組與路由器互連示意](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTrT2nJEzWh_8kzvAh06Bdujk0F1ermM7U_SbvnGOugj65wMwhmArOLb4Rs&s=10) 資料來源：翻轉工作室
+
+當同一 VLAN 的主機分散於不同大樓的多台交換器時，便須仰賴下述的 **VLAN Trunking** 與 **IEEE 802.1Q** 協定在交換器間傳遞並區分所屬 VLAN。
+
+
+* **VLAN Trunking 與 IEEE 802.1Q**：
+    * **為何需要 Trunking？**：若兩台交換器各具 $N$ 個 VLAN，採「每個 VLAN 拉一條獨立實體線（`(a)`）」需消耗每台交換器 $N$ 個埠，完全無法擴展；改採 **VLAN Trunking（`(b)`）** 則只需各指派 **1 個特殊 Trunk Port**（例如左交換器 Port 16 連右交換器 Port 1），該 Trunk Port 屬於**所有 VLAN**，單條鏈路即可承載全數 VLAN 的訊框。
+
+        ![Connecting two VLAN switches with two VLANs: (a) two cables (b) trunked](images/6-26.png)
+
+    * **IEEE 802.1Q 擴充訊框格式**：在標準 Ethernet 標頭中（介於 Source MAC 與 Type 之間）插入 **4 bytes 的 VLAN Tag**——由**傳送側 Trunk 交換器加上**，並由**接收側 Trunk 交換器解析後移除**（同時重算 CRC）：
+
+        ```
+        Type
+                                        |
+        +----------+---------+---------+---+-------------- ... -----+-------+
+        |          |  Dest.  | Source  |   |                        |       |
+        | Preamble | address | address |   |     Data               |  CRC  |
+        |          |         |         |   |                        |       |
+        +----------+---------+---------+---+-------------- ... -----+-------+
+        :                              : \                                   \
+        :                              :   \    Type                           \
+        :                              :     \   |                                \
+        +----------+---------+---------+---+---+---+-------------- ... -----+-------+
+        |          |  Dest.  | Source  |   |   |   |                        |       |
+        | Preamble | address | address |   |   |   |     Data               |  CRC  |
+        |          |         |         |   |   |   |                        |       |
+        +----------+---------+---------+---+---+---+-------------- ... -----+-------+
+                                        |   |                                  |
+                                        |   +- Tag Control Information    Recomputed
+                                        +- Tag Protocol Identifier            CRT
+        ```
+
+        * **TPID（Tag Protocol Identifier，2 bytes）**：固定十六進位值 **`81-00`**（`0x8100`），識別此為 802.1Q 訊框。
+        * **TCI（Tag Control Information，2 bytes）**：內含 **12-bit VLAN Identifier（VID）**（可定義上限為 **$2^{12} = 4,096$** 個 VLAN）與 **3-bit Priority** 欄位（概念類似 IP 標頭的 TOS 欄位）。
+
+* **其他 VLAN 定義方式與跨網延伸**：除 Port-based 外，還可依 **MAC 位址（MAC-based VLANs）** 或 **網路層協定（IPv4／IPv6／AppleTalk）** 劃分。由於 802.1Q 受限於 **4,096 個 VLAN 上限**且必須位於**單一純交換 Ethernet 架構**內，後續第 6.5.2 節便引入 **VXLAN（`RFC 7348`）**，以 24-bit VNI（支援 1,600 萬個虛擬網路）將 Ethernet 訊框封裝進 UDP/IP 隧道跨越全球 L3 邊界。（*註：原文第 6.5.2 節將 `802.1Q` 誤植為 `802.11Q`，整理筆記時請以正確的 `802.1Q` 為準。*）
+
+### 核心設備與架構體系對照（Key Findings & System Hierarchy）
+ 
+#### Hubs vs. Switches vs. Routers
+
+| 比較維度 | 集線器（Hubs） | 鏈路層交換器（Switches） | 路由器（Routers） |
+| --- | --- | --- | --- |
+| **流量隔離（Traffic isolation，）** | **No** | **Yes**（單播隔離；但會轉發廣播） | **Yes**（完全隔離 L2 廣播域） |
+| **隨插即用（Plug and play，）** | **Yes** | **Yes**（自學習免設定） | **No**（須設定 IP 與子網路） |
+| **最佳路由（Optimal routing，）** | **No** | **No**（受限於**生成樹 Spanning Tree**） | **Yes**（階層定址支援多條活躍冗餘路徑） |
+| **處理協定層級（`Figure 6.24`）** | Layer 1（實體位元） | **Layer 2**（較高過濾與轉送速率） | **Layer 3**（單封包處理時間較長） |
+| **防迴圈機制** | 無 | 限制活躍拓撲為**生成樹（Spanning Tree）** | 階層路由＋IP 標頭 **TTL** 欄位 |
+| **抗廣播風暴能力** | 極差 | **易受廣播風暴（broadcast storms）癱瘓** | **佳**（天然阻隔 L2 廣播風暴） |
+
+> **SDN 補充視角（呼應 4.4 節）**：現代支援 **OpenFlow**「match-plus-action」的通用封包交換器，可依需求同時比對 L2 目的 MAC、L3 目的 IP 甚至 L4 標頭欄位，模糊了傳統 L2 交換器與 L3 路由器的硬體界線。
+
+---
+
+### 4. 實務意涵、部署權衡與考前筆記速查（Implications & Study Notes）
+
+* **機構網路建置準則（Switch vs. Router 權衡）**：
+    * **小型網路（數百台主機、少數 LAN 網段）**：直接以**交換器**建置即可，既能將流量本地化、倍增聚合吞吐量，又省去繁瑣的 IP 子網路規劃。
+    * **大型網路（數千台以上主機）**：必須在網路內部**結合路由器與交換器**（並搭配 VLAN 切分廣播域，呼應第 6.6 節資料中心設計），藉此抑制龐大 ARP 表格與廣播風暴風險，並利用多條活躍冗餘鏈路獲得更智慧的最佳路徑。
+
+## Link Virtualization: A Network as a Link Layer
+
+### 背景與核心抽象演進（Background & Objective）
+
+* **「鏈路（Link）」概念的三階段演進**：回顧第 6 章一路走來，「鏈路」的抽象層次不斷提高：
+    1. **實體導線（Physical wire）**：早期連接兩台主機的單條實體線。
+    2. **共享通道（Channel）**：多重存取協定中的共享線材、無線電頻譜等介質。
+    3. **完整網路即鏈路（A network as a link）**：在交換式乙太網路與 VLAN中，連接主機的底層其實已是龐大的交換基礎設施，但終端主機始終「毫無察覺（blissfully unaware）」，只將其視為單純的鏈路層通道。
+
+
+* **本節核心目標——鏈路虛擬化（Link Virtualization）**：探討兩種讓兩台設備之間的虛擬鏈路（virtual link）在邏輯上表現如「單一條實體鏈路」，但底層實際由複雜互連網路實作的關鍵技術：
+    * **MPLS（Multiprotocol Label Switching）**：在路由式 IP 資料報網路中融入固定長度標籤（fixed-length label）**與**虛擬電路（virtual-circuit, VC）思維，以互連 IP 設備並提供進階流量工程能力。
+    * **VXLAN（Virtual Extensible Local-Area Network）**：突破 802.1Q VLAN 僅限 **4,096 個 VLAN** 與**單一純交換乙太網路範圍**的雙重限制，透過 **Ethernet over UDP/IP 隧道**將 Layer 2 延伸跨越 Layer 3 邊界。
+
+### 核心封裝格式與運作架構（Methodology / Architecture）
+
+#### Multiprotocol Label Switching — MPLS（6.5.1，對應 `Figure 6.28–6.29`）
+
+* **起源與定位（`RFC 3031`、`RFC 3032`）**：
+    * 源於 **1990 年代中後期**業界希望借鏡虛擬電路網路的**固定長度標籤**來提升 IP 路由器轉送速度。
+    * 設計目標**並非取代**基於目的 IP 的轉送架構，而是增強（augment）既有 IP 網路，與 IP 定址及路由協定並肩運作。
+    * 教學分類上，MPLS 本身即為一套**封包交換、虛擬電路導向**的獨立網路（有自己的封包格式與轉送行為），可歸於網路層或鏈路層；但從網際網路視角來看，它如同電話網路與交換式乙太網路，扮演**互連 IP 設備的鏈路層技術**。
+
+
+* **MPLS 標頭結構與位置（`Figure 6.28`，`RFC 3032`）**：
+    ```
+    +-------------------+---------------+-------------+-------------------------------+
+    |  PPP or Ethernet  |               |             |                               |
+    |      header       |  MPLS header  |  IP header  | Remainder of link-layer frame |
+    |                   |               |             |                               |
+    +-------------------+---------------+-------------+-------------------------------+
+                    /                 \
+                    /                     \
+                /                         \
+                /                             \
+                +---------------+-----+---+-----+
+                |               |     |   |     |
+                |     Label     | Exp | S | TTL |
+                |               |     |   |     |
+                +---------------+-----+---+-----+
+    ```
+    * 在相鄰的支援 MPLS 路由器之間，於 **Layer 2（如 Ethernet）標頭**與 **Layer 3（IP）標頭之間**插入一小段 **32-bit MPLS 標頭**（俗稱 L2.5；ATM 與 Frame Relay 亦於其他 RFC 定義對應格式）。
+    * 四大欄位包含：**`Label`（標籤，20 bits）**、**`Exp`（3 bits 保留供實驗用途）**、**`S`（1 bit，標記「堆疊式 stacked」MPLS 標頭的底部結尾）**，以及 **`TTL`（存活時間，8 bits）**。
+
+
+
+---
+
+下圖的標頭夾層位置與四個子欄位寬度。觀察重點在於綠色 **`Label Value`（20 BITS）**、橘色 **`Exp`（3 BITS）**、黃色 **`S`（1 BIT）** 與藍色 **`TTL Value`（8 BITS）** 共同構成的 **`MPLS Label`**，緊密夾在左側 **`Ethernet Header`** 與右側 **`IP Header`** 之間。
+
+![MPLS 標頭位置與欄位結構](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQcHbRviqTJozr7TsD8UOXMh8yQ2x2TaYvmyTl2LqKyIr5-Y5PAaO1sqzk&s=10) 資料來源：IP With Ease
+
+由於這段標頭插在 IP 標頭之前，**MPLS 訊框只能在「雙方皆支援 MPLS」的路由器之間傳送**——若送給一般不支援 MPLS 的傳統路由器，對方會在原本預期出現 IP 標頭的位置看到 MPLS 標頭而無法解析。
+
+* **標籤交換路由器（Label-Switched Router, LSR）與範例**：
+    * **運作核心**：LSR 收到 MPLS 訊框時，只需拿 **MPLS 標籤**直接查轉送表即可決定輸出介面與新標籤，**完全不需取出目的 IP 位址做最長前綴匹配（longest prefix match）**，也**全程不觸碰封包的 IP 標頭**。
+    * **原文拓撲實例：設 **`R1`、`R2`、`R3`、`R4`** 為支援 MPLS 的路由器，**`R5`、`R6`** 為標準 IP 路由器，目標網路為 **`A`** 與 **`D`**：
+
+        ![MPLSenhanced forwarding](images/6-29.png)
+
+        * `R1` 向 `R2`、`R3` 通告：可到達 `A`，收到 **標籤 `6`** 即轉往 `A`。
+        * `R3` 向 `R4` 通告：可到達 `A`（進入 **標籤 `10`**）與 `D`（進入 **標籤 `12`**）。
+        * `R2` 向 `R4` 通告：可到達 `A`（進入 **標籤 `8`**）。
+        * **關鍵結果**：`R4` 因此同時擁有**兩條通往 `A` 的 MPLS 路徑**——經 **介面 `0`** 貼上外送 **標籤 `10`**（`R4 → R3 → R1 → A`），以及經 **介面 `1`** 貼上外送 **標籤 `8`**（`R4 → R2 → R1 → A`）。
+
+
+* **控制平面信令與路徑計算**：
+    * **標籤分發信令**：IETF MPLS 工作小組於 **`RFC 3468`** 指出將以 RSVP 擴充協定 **`RSVP-TE`（`RFC 3209`）** 作為信令重心。
+    * **鏈路狀態蒐集**：延伸既有鏈路狀態協定（如 **OSPF**），向 MPLS 路由器泛洪額外資訊（例如各鏈路尚未被 MPLS 保留的剩餘頻寬）。
+    * **路徑計算演算法**：**並未標準化**，實務上由各設備**廠商自行實作（vendor-specific）**。
+
+#### 2.2 VXLANs: Ethernet Over IP
+
+* **設計動機（突破 802.1Q 兩大限制）**：前面介紹的 802.1Q VLAN 存在兩項瓶頸
+    * 受限於 12-bit VID，最多只能建置 **4,096 個 VLAN**；
+    * 必須侷限在**單一端對端全交換式 Ethernet LAN 基礎設施**內。
+* **VXLAN 核心機制（`RFC 7348`）**：
+    * 透過建立**鏈路層隧道（link-layer tunnel）**，將實體上遠隔重洋的兩座 Ethernet LAN（如下圖原文中的**美國加州 Sunnyvale** 與**印度 Bangalore**）整合成**單一邏輯 VXLAN**，讓 Layer 2 子網路得以跨越 Layer 3 路由器與全球 IP 網路邊界。
+
+        ![A VXLAN containing segments in Sunnyvale and Bangalore](images/6-30.png)
+    
+    * **VTEP（VXLAN Tunnel Endpoint）**：負責建立隧道兩端的設備，可以是實體交換器／路由器，也可以是資料中心內的**虛擬交換器／路由器**。
+
+
+* **跨洲傳輸六步驟流程**：
+    1. Sunnyvale 的 **`Host A`** 送出標準 Ethernet 訊框，目的 MAC 直接填入 Bangalore **`Host B`** 的 MAC 位址。
+    2. 連接於 Sunnyvale LAN 的 **`VTEP x`** 收到訊框，得知 `Host B` 位於隧道另一端。
+    3. **`VTEP x` 封裝**：將**整份原始 Ethernet 訊框**連同 **VXLAN 標頭**（內含 **24-bit VNI, VXLAN Network Identifier**，單一延伸 LAN 最多可識別 **$2^{24} \approx 1,600$ 萬**個 VXLAN，特別契合大型多租戶資料中心需求），整體放進一筆標準 **UDP 資料報的 payload**。
+    4. **`VTEP x` 外層定址**：將該 UDP 資料報裝入一筆**外層 IP 資料報**，目的 IP 設為遠端隧道端點 **`VTEP y`**。
+    5. **穿越中間 IP 網路**：`x` 與 `y` 之間的 IP 網路如同一般 IP 封包般轉送該外層資料報，對內藏的 Ethernet 訊框**完全無感（oblivious）**。
+    6. **`VTEP y` 解封裝交付**：`VTEP y` 收到封包後辨識出內含 VXLAN UDP 負載，**萃取**出原始 Ethernet 訊框（來源 MAC 仍為 `A`、目的 MAC 仍為 `B`）並送入 Bangalore LAN，最終由 **`Host B`** 接收。
+
+
+下圖對應上圖中「**將原始 Ethernet 訊框塞進 UDP、再塞進 IP 資料報**」的 VXLAN 封裝結構。觀察重點由左至右的五層巢狀展開：最外層為 **`Outer MAC Header`（14 Bytes，可選 4 Bytes 802.1Q）** 與 **`Outer IP Header`（20 Bytes，指明 `Outer Src. IP` 與 `Outer Dst. IP`）**，內層為 **`UDP Header`（8 Bytes，`UDP Dst. Port = VXLAN Port`）**、紅色 **`VXLAN Header`（8 Bytes，關鍵欄位為 24 bits 的 `VNI`）**，以及最深處完整保留的綠色 **`Original Ethernet Frame`**（最右側加上外層 **`FCS`**）。
+
+![VXLAN Ethernet-over-UDP/IP 封裝格式](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQvVXrYBa6iqmmnAU5EowFxXjqGO7pjLPBMeb5Tn2UnIKKZPSA9pQuj66-v&s=10) 資料來源：胡伟煌
+
+正如課文所強調：一旦徹底理解這種看似反常的「**Ethernet 訊框 → UDP segment → IP 資料報**」疊層封裝，就真正掌握了**隧道（tunneling）**與**將整座網路虛擬化為單一條邏輯鏈路**的精髓。
+
+### 核心應用價值與技術體系對照（Key Findings & Comparison）
+
+#### MPLS 的三大實質價值（為何今日仍受重視？）
+
+資料強調，現今關注 MPLS 的主因**已非單純加速交換**，而是它解鎖了標準 IP 路由無法做到的三大流量管理能力：
+
+1. **流量工程（Traffic Engineering, TE；`RFC 3346`、`RFC 3272`、`RFC 2702`）**：傳統第 5 章 IP 路由對同一目的地（如 `A`）通常只提供**單一條最小成本路徑**；MPLS 則能覆寫標準 IP 路由，強制將前往同一目的地的不同流量分別導向不同路徑（例如 `R4` 同時運用 `R4-R3-R1` 與 `R4-R2-R1`），滿足政策或效能調度需求。
+2. **快速復原（Fast Restoration / Failover；`RFC 3469`）**：當鏈路中斷時，迅速將流量切換至**預先計算好的備援路徑（precomputed failover path）**。
+3. **虛擬私人網路（MPLS VPNs）**：ISP 利用 MPLS 骨幹串接企業客戶分散各地的據點，並在共用骨幹上**同時隔離不同客戶的網路資源與 IP 位址空間**。
+
+#### 跨章節連結：802.1Q VLAN vs. MPLS vs. VXLAN 綜合比較表
+
+| 比較維度 | IEEE 802.1Q VLAN（6.4.4） | MPLS（6.5.1） | VXLAN（6.5.2） |
+| --- | --- | --- | --- |
+| **核心標準** | IEEE 802.1Q | `RFC 3031`、`RFC 3032`（信令 `RSVP-TE` / `RFC 3209`） | `RFC 7348` |
+| **封裝方式與位置** | 在標準 Ethernet 標頭插入 **4-byte VLAN Tag** | 在 **L2 與 L3 標頭之間**插入 32-bit MPLS 標頭 | 將**完整 Ethernet 訊框＋VXLAN 標頭**封裝於 **UDP/IP** 內 |
+| **識別欄位與規模上限** | 12-bit VID → 最多 **4,096** 個 VLAN | 20-bit Label（支援標籤堆疊 `S` bit） | **24-bit VNI** → 約 **1,600 萬**個 VXLAN |
+| **作用範圍與邊界** | 侷限於**單一純交換式 Ethernet LAN** | 相鄰 **MPLS-capable LSR** 構成的骨幹網路 | **跨越 L3 IP 路由器邊界**（甚至橫跨全球） |
+| **底層轉送依據** | 交換器埠／VLAN 對應＋MAC 表 | LSR 查 **MPLS 標籤表**（不碰 IP 標頭） | 中間 IP 網路依 **外層目的 IP（VTEP）** 轉送 |
+| **主要應用場景** | 企業／校園內部廣播域隔離 | ISP 流量工程、快速備援、MPLS VPN | 大型雲端資料中心多租戶隔離、跨機房 L2 延伸／VM 遷移 |
+
+### 4. 實務意涵、技術競合與考前筆記速查（Implications & Study Notes）
+
+* **「隧道（Tunneling）」貫穿全書的統一視角（`[Zave 2024]`）**：
+    * **network-layer-data-plan**：IPv6 over IPv4 隧道（跨過 IPv4 網路串接兩座 IPv6 孤島）。
+    * **VXLANs: Ethernet Over IP**：VXLAN（Ethernet over UDP/IP，跨過 IP 網路串接兩座 L2 LAN，也是第 6.6 節資料中心實現虛擬機跨機櫃無縫遷移的關鍵思路）。
+    * **wireless and mobile network**：5G 核心網路使用 GTP over UDP/IP 在基地台與 UPF 間建立隧道，將整個回程網路（backhaul）抽象為單一虛擬鏈路以支援行動裝置換手。
+
+
+* **MPLS 與 SDN 的演進競合**：MPLS 興起於 **SDN** 出現之前；事實上，MPLS 的諸多流量工程能力如今亦可透過 **SDN 與廣義轉送** 達成。兩者未來是長期共存，抑或由 SDN 逐步取代 MPLS，課文將此留為開放的產業演進問題。
+* **文本範圍邊界（作者刻意略過之進階議題）**：
+    * MPLS 方面未展開完整的 `RSVP-TE` 標籤分發協定細節、標籤堆疊（label stacking）與各家廠商私有算路演算法（延伸閱讀見 `[Davie 2000]`）。
+    * VXLAN 方面未展開控制平面學習機制（例如 `VTEP x` 最初如何得知 `Host B` 位於 `VTEP y` 之後，實務常透過 Flood-and-Learn 或 BGP EVPN 解決）、完整 UDP 內 VXLAN 標頭細節與多租戶案例（延伸閱讀見 `RFC 7348` 與 Cisco／Arista／Juniper 技術文件）。
+
+##  Data Center Networking
+
+### 背景、成本結構與核心挑戰（Background & Objective）
+
+* **超大規模雲端資料中心情境**：Google、Microsoft、Amazon、Alibaba 等網際網路巨頭建置的巨型資料中心，單座即容納**數萬至數十萬台主機**。這些資料中心不僅對外連接網際網路，內部更仰賴高度複雜的資料中心網路（data center networks）互連所有運算與儲存節點。
+* **建置成本結構（2024 年數據，攤提口徑；`[Greenberg 2009a]`）**：建置一座大型資料中心的成本介於**數億美元至逾十億美元**，各項攤提成本佔比如下：
+
+    | 成本項目 | 佔比 | 關鍵構成與維運特徵 |
+    | --- | --- | --- |
+    | **主機硬體（Hosts）** | **約 45%** | 運算與儲存主體，每 **3–4 年**即須汰換更新 |
+    | **基礎設施（Infrastructure）** | **25%** | 變壓器、不斷電系統（UPS）、長時間備援發電機與冷卻系統 |
+    | **電力費用（Electric utility）** | **15%** | 持續營運的龐大耗電支出 |
+    | **網路（Networking）** | **15%** | 交換器、路由器、負載平衡器、對外鏈路與中繼流量費 |
+
+* **核心設計目標**：儘管網路僅佔總成本的 **15%**，卻是**降低整體營運成本與最大化叢集效能的關鍵槓桿**。資料中心網路必須同時支撐兩大流量類型：
+    1. **南北向流量（North-South traffic）**：外部用戶端與內部主機之間的互動（透過**邊界路由器 border routers** 銜接公眾網際網路）。
+    2. **東西向流量（East-West traffic）**：資料中心內部伺服器彼此之間的分散式運算與資料同步流量。
+
+### 資料中心硬體積木與拓撲演進架構（Methodology / Architecture）
+
+#### 基礎硬體單元與機架結構
+
+* **刀鋒伺服器（Blades）**：資料中心的「工蜂」，外觀似披薩盒的通用商用主機（含 CPU、記憶體與磁碟），各具獨立的**資料中心內部 IP 位址**。
+* **機櫃（Racks）與機架頂部交換器（TOR Switch）**：每個機櫃通常堆疊 **20 至 40 台 blades**，機櫃頂端配置一台 **Top of Rack（TOR）交換器**，負責互連同機櫃主機並上連至其他交換器。現今主機與 TOR 之間普遍採用 **40 Gbps 或 100 Gbps Ethernet** 連線（`[FB 2019; Greenberg 2015; Roy 2015; Singh 2015]`）。
+
+#### 負載平衡器（Load Balancing）
+
+* **核心職責**：雲端資料中心同時提供搜尋、電郵、影音等多項應用，各應用對外具備公開 IP 位址。外部請求先送達**負載平衡器**（大型資料中心常配置多台，分別專責特定應用），依據後端主機當前負載分派請求（`[Patel 2013; Eisenbud 2016]`）。
+* **「第四層交換器（Layer-4 Switch）」與類 NAT 資安隔離**：因轉發決策同時依據封包的**目的連接埠號（Layer 4）**與**目的 IP 位址**，常被稱為 Layer-4 交換器。它同時提供 **NAT-like 轉譯功能**——將公開外部 IP 轉譯為目標主機的內部 IP，回程再轉譯回公開 IP；這能隱藏內部網路拓撲並阻絕外部用戶端直接接觸後端主機。
+
+#### 傳統三層階層式拓撲與瓶頸
+
+![A data center network with a hierarchical topology](images/6-31.png) Figure 6.31
+
+* **階層擴展結構**：小型資料中心（數千台主機、數十個機櫃）用單台乙太網路交換器即可；但要擴展至數十萬台主機，須採**路由器與三層交換器的樹狀階層架構**（皆走 Ethernet，混用銅線與光纖）：
+    * **頂端路由層**：`Border Router` 連接多台 `Access Routers`。
+    * **三層交換層**：每台 Access Router 下方依序為 **Tier-1（top-tier / core）交換器**（同時連接負載平衡器與多台 Tier-2）→ **Tier-2（aggregation）交換器** → **Tier-3（TOR / access）交換器**。
+    * **高可用性與子網路切分**：實務上會雙備援 Access Router、Tier-1、Tier-2 與鏈路（未繪於 `Figure 6.31`）；每台 Access Router 下方所有主機構成**單一子網路**，為限制 ARP 廣播範圍，會再切分為多個各約**數百台主機的 VLAN 子網路**（`[Greenberg 2009a]`）。
+
+
+下圖對應三層階層式資料中心拓撲概念（`Access-Aggregation-Core`）。觀察重點由上而下分為四區：`Internet` 經 `Edge routers` 向下依序通過 **`Core layer`**（對應 Tier-1）、**`Aggregation / Distribution layer`**（對應 Tier-2，左側標示出 **`L3 / L2` 邊界**）與 **`Access layer`**（對應 TOR 交換器）連接底部各機櫃 **`Servers`**。
+
+![三層階層式資料中心拓撲](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcS6O1HnO0yQSHK6We4ywsx2eoG7U-MnU-oBe4cA9j5ZcGVpnU1fde_cYjLE&s=10) 資料來源：NAKIVO
+
+細部差異在於：於 `Border router` 下方另有兩台 `Access routers`，並將 `Load balancer` 直接掛接在 Tier-1 交換器旁；但從上圖仍可清楚看見**越往上層鏈路越收斂、容易成為跨機櫃流量瓶頸**的樹狀結構特徵。
+
+
+* **主機對主機容量瓶頸（`Figure 6.31`）**：
+    * 假設主機連 TOR 為 **10 Gbps**、交換器之間為 **100 Gbps**。同機櫃內兩台主機可跑滿 **10 Gbps**。
+    * 若同時出現 **40 條跨機櫃串流**（機櫃 1↔5、2↔6、3↔7、4↔8 各 10 條），全數 40 條流量皆須擠過同一條 **100 Gbps 的 A-to-B（與 B-to-C）鏈路** → 每條串流平均僅分得 **$100\ \text{Gbps} \div 40 = 2.5\ \text{Gbps}$**（遠低於 10 Gbps 網卡上限）；若流量還需爬升至更高層級，瓶頸將更嚴峻。
+
+
+* **三大解法比較**：
+    1. **升級更高速交換器／路由器**：高埠速設備極昂貴，大幅墊高成本。
+    2. **服務共置（Co-location）**：將關聯服務與資料放在同機櫃或鄰近機櫃（`[Roy 2015; Singh 2015]`）；但侷限性大，因為搜尋引擎或雲端平台（AWS／Azure）需要**跨機櫃彈性佈署運算與 VM**。
+    3. **強化層間互連密度 → Clos 網路與 Leaf-Spine 拓撲（根本解）**。
+
+
+
+#### 高互連三層架構、Leaf-Spine 與多路徑路由
+
+* **三層高度互連拓撲**：在 TOR（access）、Tier-2（aggregation）與 Tier-1（core）之間大量增設交叉鏈路（例如每台 TOR 連接 2 台 Tier-2），提供多條鏈路與交換器皆不重疊（link- and switch-disjoint）的路徑。
+    
+    ![A three-tier, highly interconnected data network topology](images/6-32.png) Figure 6.32
+
+    * *效益*：同時提升**總頻寬容量**（如 `Figure 6.32` 前兩台 Tier-2 間具 4 條獨立路徑，聚合容量達 **400 Gbps**）與**路徑多樣性容錯（reliability）**。
+    * *產業案例*：Facebook 資料中心（`[FB 2019]`）中，每台 TOR 連接 **16 台** Tier-2 交換器，每台 Tier-2 再連接 **16 台** Tier-1 交換器。
+
+
+* **二層 Leaf-Spine 拓撲（`[Alizadeh 2013]`）**：由三層進一步演化為兩層織網（fabric），**每台 Leaf（access）交換器與每一台 Spine（core）交換器全互連**。
+
+    ![Leaf and spine switch interconnection](images/6-33.png) Figure 6.33
+
+    * *擴展方式*：升級 Leaf-Spine 鏈路速率，或**水平增加更多 Spine 節點**。
+    * *固定延遲跳數*：任何跨機櫃通訊離開存取交換器後，**固定只需經過 2 次交換器跳點（two switch hops）**，免除傳統三層拓撲跳數不定且較長的問題。
+    * *背後驅動力*：**東西向流量**大幅超越傳統南北向流量；最新研究甚至探索在 SDN 控制下以可重組直連光學互連（reconfigurable direct optical interconnects）串接 Leaf／彙聚交換器，直接繞過 Spine（`[Poutievski 2022]`）。
+
+
+下圖對應 `Figure 6.33` 的 **Leaf-Spine（Folded Clos）** 二層全互連架構。觀察重點為上方綠色核心層 **`Spine 0` 至 `Spine M`** 與下方藍色存取層 **`Leaf 0` 至 `Leaf N`** 之間的**全網狀雙分圖連線**——每一台 Leaf 皆有直連路徑通往每一台 Spine，確保任意兩座機櫃間皆具多條等長等成本路徑，且跨機櫃轉發跳數恆定。
+
+![Leaf-Spine（Folded Clos）二層全互連拓撲](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQHiq-Gq30k70wVWkHVCqSeujO5pK29zk6LXieH6T4Qhhd3cKwf3itGv_Ek&s=10) 資料來源：NAKIVO
+
+* **Clos 網路理論與白牌商用晶片**：`Figure 6.32` 與 `Figure 6.33` 這類多級分層交換網路統稱為 **Clos 網路**（源自 Charles Clos 於 **1953 年**提出的電話交換網路理論）。超大規模營運商常直接以現成商用交換晶片（commodity, off-the-shelf merchant silicon）自研交換器，而不依賴傳統設備商。
+* **多路徑路由成為一等公民（First-class citizen）**：
+    * **ECMP（Equal Cost Multi Path，`RFC 2992`）**：最簡潔的串流層級（flow-level）方案，沿途交換器於等成本路徑間隨機挑選下一跳。
+    * 進階研究更提出更細粒度的串流負載平衡（`[Alizadeh 2014; Noormohammadpour 2018]`）以及將**單一串流內的個別封包**分散至多條路徑的**封包層級多路徑路由**（`[He 2015; Raiciu 2010]`）。
+
+### 3. 核心架構比較與五大演進趨勢（Key Findings & Industry Trends）
+
+#### 3.1 資料中心三大拓撲體系對照
+
+| 比較維度 | 傳統階層式（`Figure 6.31`） | 三層高度互連 Clos（`Figure 6.32`） | 二層 Leaf-Spine（`Figure 6.33`） |
+| --- | --- | --- | --- |
+| **交換器層數** | 3 層（Tier-1 / Tier-2 / TOR） | 3 層（Core / Aggregation / Access） | **2 層（Spine / Leaf）** |
+| **跨機櫃跳數** | 變動且較多 | 變動且較多 | **離開存取層後固定為 2 跳** |
+| **跨機櫃容量與容錯** | 上行嚴重收斂瓶頸；單路徑易單點失效 | 多條獨立路徑，高聚合容量（如 400 Gbps）與容錯 | 水平增設 Spine 即可線性擴充容量與容錯 |
+| **主要適配流量型態** | 早期南北向流量為主 | 中大型混合流量 | **現代高密度東西向流量為主** |
+| **路由機制** | 傳統樹狀轉送＋VLAN 分割 | 預設多路徑（**ECMP** 等） | 預設多路徑（**ECMP**／封包級多路徑／直連光學探索） |
+
+#### 資料中心網路五大現代趨勢
+
+受成本壓縮、虛擬化、物理限制、可管理性、擴展性與客製化驅動，現代資料中心呈現五大關鍵趨勢：
+
+1. **集中式 SDN 控制與自動化管理**：
+    * 因整座資料中心隸屬**單一管理組織**，Google、Microsoft、Facebook 等大廠天然適合採用邏輯集中的 SDN 控制（例如第 5.5 節的 **Google Orion** 平台同時管控資料中心與 B4 廣域骨幹），落實「商用交換器資料平面＋軟體控制平面」分離，並結合第 5.7 節的**自動化組態與運作狀態管理**（`[Vahdat 2024]`）。
+
+
+2. **虛擬化與跨機櫃 VM 無縫遷移（Flat L2 + 類 DNS 目錄 ARP）**：
+    * 虛擬機（VM）解耦軟體與硬體，支援 VM 在不同機櫃的實體伺服器間**無縫遷移且維持既有連線**。
+    * 標準 Ethernet／IP 不利於跨網段遷移，因此單一管理域的資料中心可將全網視為**單一平面 Layer-2 網路**，並將傳統廣播式 ARP 改造成**類 DNS 目錄查詢系統（directory query system）**——維護「VM IP 位址 ↔ 當前所在實體交換器」的映射，徹底消除大規模 ARP 廣播風暴（`[Mysore 2009; Greenberg 2009b]`）。
+
+
+3. **極端物理限制下的傳輸與擁塞控制革新**：
+    * 資料中心具備**極高頻寬（40／100 Gbps）**與**極低延遲（微秒級 microseconds）**，且交換器緩衝區極小；傳統廣域網 TCP 及其變體難以擴展（丟包恢復與逾時將導致嚴重效能崩潰）。
+    * *對應技術*：**資料中心專用 TCP 變體**（如 DCTCP，`[Alizadeh 2010]`）、於標準 Ethernet 上實作 **RDMA（Remote Direct Memory Access）**（`[Zhu 2015; Moshref 2016; Guo 2016]`），以及借重排程理論將**流量排程（flow scheduling）與速率控制（rate control）解耦**（`[Alizadeh 2013; Hong 2012]`）。
+
+
+4. **硬體模組化、全棧客製化與可用區域（Availability Zones）**：
+    * **模組化資料中心（MDC）**：工廠將數十機櫃（多達**數千台主機**）預組於標準 **12 公尺貨櫃**內運抵現場。因不易入內維修，設計遵循**優雅降級（graceful performance degradation）**——元件陸續損壞時降速續行，低於門檻即整只貨櫃汰換。MDC 包含**貨櫃內網路**（便宜商用 GbE 全互連）與難度較高的**跨貨櫃核心網路**（如混合電／光交換架構 `[Farrington 2010]`）。
+    * **全棧自研客製化**：雲端巨頭愈來愈傾向從網卡、交換器、路由器、TOR、軟體到協定**全面自建客製**（`[Greenberg 2015; Singh 2015]`）。
+    * **可用區域（Availability Zones, AZs）**：由 **Amazon** 率先推行，將獨立資料中心複寫部署於**相距數公里內的鄰近建築**，兼顧交易資料低延遲同步與跨棟容錯（`[Amazon 2014]`）。
+
+
+5. **能源效率與碳效率（Energy-efficiency & Carbon-efficiency，第 9 版新增焦點）**：
+    * 依 `[Goldman 2024]` 估計，**2024 年**全球資料中心耗電量約達 **400 太瓦時（400 TWh）**，佔全球總用電量的 **1% 至 2%**。
+    * 受 **AI 應用（含大型語言模型 LLMs）** 龐大算力與資料需求推升，預期本十年底將攀升至全球用電量的 **3% 至 4%**。
+    * 產業焦點已由單純的**能源效率**（`[Microsoft 2025]`）升級為**碳效率（carbon-efficiency）**——主動最佳化營運調度以降低整體碳足跡（`[Shenoy 2022]`）。
+
+### 實務意涵、架構權衡與考前筆記速查（Implications & Study Notes）
+
+* **架構演進的系統性權衡（Trade-offs）**：
+    * **樹狀低成本 vs. 東西向無阻塞彈性**：傳統三層樹狀架構省線、便於擴充主機總數，卻把跨機櫃通訊鎖死在狹窄上行骨幹上（導致習題 `P33` 中應用必須強制綁定在同一台 Tier-2 底下，無法跨機櫃統計多工共享備援機櫃）；Clos／Leaf-Spine 雖然大幅增加線纜與交換器埠數並需導入 ECMP／SDN，卻換得**固定低跳數、高對分頻寬、路徑容錯與跨機櫃自由調度運算資源**的雲端彈性。
+    * **廣播透明性 vs. 大規模擴展**：為讓 VM 任意跨機櫃遷移，資料中心不能靠傳統 L2 廣播 ARP，而必須以集中目錄查詢取代廣播，反映出「**用控制平面目錄狀態換取資料平面扁平化**」的設計哲學。
+
+
+* **AI 時代的延伸呼應（章節訪談補充）**：針對機器學習與數十萬顆緊密耦合加速器的同步 all-to-all 通訊需求，資料中心網路頻寬密度須較傳統運算／儲存再提升 **1 至 2 個數量級**，推動超低延遲、可預測效能、高可靠性與高能效的新一代設計。
+
+## Retrospective: A Day in the Life of a Web Page Request
+
+### 背景與全棧回顧目的（Background & Objective）
+
+* **核心探討情境**：以一個看似最簡單的日常動作——**學生 Bob 將筆記型電腦插上學校乙太網路交換器，並在瀏覽器輸入並下載 `[www.google.com](https://www.google.com)` 首頁**——揭開「幕後（under the hood）」究竟動員了多少協定彼此接力協作。
+* **聚焦目標**：本節偏重實作層面的「如何運作（how / nuts and bolts）」，串聯 **Ethernet、Switch 自學習、DHCP、UDP、IP、ARP、Intra-AS 路由（RIP/OSPF/IS-IS）、BGP、DNS、TCP 與 HTTP**；若欲進一步反思協定設計背後的「為什麼（why）」，教材建議回頭搭配第 4.5 節〈Architectural Principles of the Internet〉閱讀，並可配合章末的 **Wireshark Lab** 觀察真實封包軌跡。
+
+### 網路拓撲與四階段 24 步驟協定流程（Methodology / End-to-End Walkthrough）
+
+#### 場景拓撲與關鍵位址速查
+
+![A day in the life of a Web page request: Network setting and actions](images/6-34.png)
+
+| 網路區域／設備 | IP 位址／網段 | MAC 位址 | 角色與關鍵假設 |
+| --- | --- | --- | --- |
+| **Bob 的筆電** | 初始無 → 取得 **`68.85.2.101`** | **`00:16:D3:23:68:8A`** | 連至學校乙太網路交換器 |
+| **學校網路** | **`68.85.2.0/24`** | — | 隸屬 Comcast 位址區塊內 |
+| **學校閘道路由器** | 內網介面 **`68.85.2.1`** | **`00:22:6B:45:1F:1B`** | 兼任本地 **DHCP 伺服器** |
+| **Comcast ISP 網路** | `68.80.0.0/13`（見圖） | — | 學校的上游 ISP，代管 DNS 服務 |
+| **Comcast DNS 伺服器** | **`68.87.71.226`** | — | 位於 Comcast 網內（非學校網內），假設已快取目標紀錄 |
+| **Google 網路／Web 伺服器** | 網段 `64.233.160.0/19`／主機 **`64.233.169.105`** | — | 提供 `[www.google.com](https://www.google.com)`（Port 80） |
+
+---
+
+下圖觀察重點在於**四條帶有編號區間的藍色路徑箭頭**如何依序向外擴張涵蓋範圍：左上角學校區網內的 **`1–7`**（DHCP 取得組態）與 **`8–13`**（準備 DNS 並以 ARP 查詢閘道 MAC）皆止於學校閘道路由器；接著 **`14–17`** 跨越學校進入 `Comcast's network` 抵達右上角的 `comcast.net DNS server (68.87.71.226)`；最後 **`18–24`** 跨出 Comcast 經由 BGP 連入下方 `Google's network` 抵達左下角的 `[www.google.com](https://www.google.com) Web server (64.233.169.105)`。
+
+![A day in the life of a Web page request: Network setting and actions](images/6-34.png)
+
+> **⚠️ 讀書筆記必看（步驟編號對照）**：下方整理同時標註「**`[總步驟]`（小節步驟）**」，方便對照課本與圖示。
+
+#### 四階段 24 步驟完整拆解
+
+##### 階段一：開機入網與取得組態——DHCP、UDP、IP、Ethernet（圖中 `1–7`）
+
+開機插線後，筆電尚無 IP 位址，無法執行任何網路操作，必須先執行 **DHCP**。
+
+* **`[1]`封裝 DHCP 請求**：Bob 筆電 OS 建立 **DHCP request** → 裝入 **UDP**（`Dst Port = 67` DHCP 伺服端、`Src Port = 68` 用戶端）→ 裝入 **IP 資料報**（`Dst IP = 255.255.255.255` 廣播、`Src IP = 0.0.0.0` 因尚未有 IP）。
+* **`[2]`Ethernet 廣播封裝**：裝入 Ethernet 訊框，**`Dst MAC = FF:FF:FF:FF:FF:FF`**（廣播給所有接在交換器上的設備）、**`Src MAC = 00:16:D3:23:68:8A`**。
+* **`[3]`交換器廣播與自學習**：訊框抵達學校交換器；交換器將廣播訊框轉送至所有輸出埠（包含連接路由器的埠），同時**自學習記下** Bob 筆電 MAC 與所在埠的對應。
+* **`[4]`路由器解封裝交付 DHCP**：學校路由器自介面 `00:22:6B:45:1F:1B` 收到訊框 → 取出 IP 資料報（因目的 IP 為廣播位址，須交由本機上層處理）→ 依 UDP 解多工交給路由器內的 **DHCP 伺服器**。
+* **`[5]`配發位址並封裝 DHCP ACK**：DHCP 伺服器自學校 CIDR 網段 **`68.85.2.0/24`** 配發 **`68.85.2.101`** 給 Bob，並建立 **DHCP ACK**，一口氣提供四項關鍵參數：
+    1. 本機 IP：**`68.85.2.101`**
+    2. 本地 DNS 伺服器 IP：**`68.87.71.226`**
+    3. 預設閘道路由器 IP：**`68.85.2.1`**
+    4. 子網路遮罩／網段：**`68.85.2.0/24`**
+        封裝順序：DHCP ACK → UDP → IP → Ethernet（`Src MAC = 00:22:6B:45:1F:1B`、`Dst MAC = 00:16:D3:23:68:8A`）。*（註：課文此處小筆誤將學校網路印成 `"home network"`。）*
+* **`[6]`交換器單播轉送**：路由器送出單播訊框至交換器；因交換器在步驟 `[3]` 已透過**自學習（self-learning）**學會 `00:16:D3:23:68:8A` 的位置，這次**僅單播轉送**至 Bob 筆電所在的埠。
+* **`[7]`完成主機網路初始化**：Bob 筆電逐層解封裝取得 DHCP ACK，記下自身 IP 與 DNS IP，並將**預設閘道 `68.85.2.1`** 寫入本機 IP 轉送表（凡目的地在 `68.85.2.0/24` 之外的資料報一律交給預設閘道）。*（課文備註：此處精簡示範第 4 章 DHCP 四步驟中的後兩步。）*
+
+##### 階段二：輸入網址、發起 DNS 查詢與 ARP 解析閘道 MAC（圖中 `8–13`）
+
+Bob 在瀏覽器輸入 `[www.google.com](https://www.google.com)`；瀏覽器欲建立 TCP socket 送出 HTTP 請求，但前提是先透過 **DNS** 查出 `[www.google.com](https://www.google.com)` 的 IP 位址。
+
+* **`[8]`封裝 DNS 查詢**：OS 建立查詢 `"[www.google.com](https://www.google.com)"` 的 **DNS query** → **UDP**（`Dst Port = 53`）→ **IP**（`Dst IP = 68.87.71.226`、`Src IP = 68.85.2.101`）。
+* **`[9]`遇 L2 缺口——不知閘道 MAC**：因 `68.87.71.226` 不在 `68.85.2.0/24` 內，筆電須將此資料報交給預設閘道 `68.85.2.1`；然而 DHCP 只給了閘道的 **IP**，並未給閘道的 **MAC** → 必須暫停先執行 **ARP**。
+* **`[10]`廣播 ARP 查詢**：筆電建立 **ARP query**（目標 IP = `68.85.2.1`）→ 裝入廣播 Ethernet 訊框（`Dst MAC = FF:FF:FF:FF:FF:FF`）→ 交換器廣播至所有設備（含閘道路由器）。
+* **`[11]`單播 ARP 回應**：閘道路由器比對目標 IP 與自身介面吻合，建立 **ARP reply**（宣告 `68.85.2.1` 對應 `00:22:6B:45:1F:1B`），裝入單播 Ethernet 訊框（`Dst MAC = 00:16:D3:23:68:8A`）經交換器回送 Bob。
+* **`[12]`取得閘道 MAC**：Bob 筆電收到 ARP reply，萃取出閘道路由器 MAC **`00:22:6B:45:1F:1B`**。
+* **`[13]`送出 DNS 查詢訊框**：筆電終於將步驟 `[8]` 的 DNS 查詢資料報裝入 Ethernet 訊框——**注意 L3 與 L2 目的不同**：**`Dst IP = 68.87.71.226`**（DNS 伺服器）、**`Dst MAC = 00:22:6B:45:1F:1B`**（學校閘道路由器）——經交換器送達閘道路由器。
+
+##### 階段三：域內路由送達 DNS 伺服器並取回目標 IP（圖中 `14–17`）
+
+* **`[14]`學校閘道轉送至 ISP**：學校閘道路由器取出 IP 資料報，依目的 IP `68.87.71.226` 查轉送表，重新封裝為適合連接 Comcast 的鏈路層訊框，送往 Comcast 網路最左側的邊界路由器。
+* **`[15]`Comcast 內部路由轉送**：Comcast 最左側路由器查轉送表轉往 DNS 伺服器；該轉送表由 Comcast 的**域內路由協定（intra-domain protocol，如 RIP、OSPF 或 IS-IS）**以及**域間協定 BGP** 共同填入。
+* **`[16]`DNS 查表與回應回程**：DNS 伺服器收到查詢後在資料庫檢索 `[www.google.com](https://www.google.com)`（假設已有來自 `google.com` 權威 DNS 的**快取**），查得 **`64.233.169.105`** → 建立 **DNS reply** → UDP → IP（`Dst IP = 68.85.2.101`）→ 循 Comcast → 學校路由器 → 交換器送回 Bob 筆電。
+* **`[17]`解析出 Google IP**：Bob 筆電從 DNS reply 取出 `[www.google.com](https://www.google.com)` 的 IP 位址 **`64.233.169.105`**，至此才真正具備聯繫目標伺服器的條件。
+
+##### 階段四：客戶端與伺服器互動——TCP 三向交握與 HTTP 擷取（圖中 `18–24`）
+
+* **`[18]`建立 TCP Socket 與送出 SYN**：筆電建立 TCP socket 並啟動**三向交握（three-way handshake）**：建立 **TCP SYN**（`Dst Port = 80`）→ **IP**（`Dst IP = 64.233.169.105`）→ **Ethernet**（`Dst MAC = 00:22:6B:45:1F:1B`，閘道路由器）→ 經交換器送出。
+* **`[19]`跨 AS 路由（BGP 登場）**：學校、Comcast 與 Google 網路中的路由器依序查表轉送 TCP SYN；其中跨越 Comcast 與 Google 之間的域間鏈路（inter-domain link）之轉送表項目，正是由 **BGP** 協定所決定。
+* **`[20]`Google 伺服端受理並回覆 SYNACK**：TCP SYN 抵達 `[www.google.com](https://www.google.com)` → 解多工至監聽 Port 80 的 **welcome socket** → 替 Bob 建立專屬的 **connection socket** → 產生 **TCP SYNACK** → IP（`Dst IP = 68.85.2.101`）→ 封裝為鏈路訊框送往 Google 第一跳路由器。
+* **`[21]`建立連線狀態**：TCP SYNACK 沿 Google → Comcast → 學校網路返回 Bob 筆電網卡 → OS 解多工至步驟 `[18]` 建立的 TCP socket → socket 進入 **`connected`** 狀態。
+* **`[22]`送出 HTTP GET**：Bob 的瀏覽器建立含目標 URL 的 **HTTP GET** 訊息，寫入 TCP socket 成為 TCP segment 的 payload，再封裝進 IP 與 Ethernet 訊框送往 `[www.google.com](https://www.google.com)`。
+* **`[23]`伺服端回傳 HTTP Response**：Google HTTP 伺服器自 TCP socket 讀取 HTTP GET → 建立 **HTTP response** 並將網頁 HTML 內容置於訊息主體（body）→ 寫入 TCP socket 送回。
+* **`[24]`瀏覽器渲染網頁**：HTTP 回應穿越 Google、Comcast 與學校網路抵達 Bob 筆電 → 瀏覽器讀取回應、萃取 HTML 並**最終顯示出網頁**。
+
+---
+
+### 跨層協定協作矩陣與封包位址演變（Key Findings & Cross-Layer Synthesis）
+
+#### 全流程協定與五層堆疊對應總表
+
+| 階段與步驟 | 應用層（L5） | 傳輸層（L4） | 網路層（L3） | 鏈路層（L2） | 核心學習／轉送機制 |
+| --- | --- | --- | --- | --- | --- |
+| **階段一：`1–7`** | **DHCP**（Request / ACK） | **UDP**（Port `68 → 67`） | **IP**（`0.0.0.0 → 255.255.255.255`） | **Ethernet**（去程廣播 `FF:...`／回程單播） | Switch **自學習**、DHCP 寫入預設閘道 |
+| **階段二：`8–13`** | **DNS**（Query 備妥待發） | **UDP**（Port `53`） | **IP**（`68.85.2.101 → 68.87.71.226`） | **ARP**（跨 L2/L3，廣播查／單播回）＋Ethernet | ARP 解析同網段**預設閘道 MAC** |
+| **階段三：`14–17`** | **DNS**（Query / Reply） | **UDP**（Port `53`） | **IP**＋**RIP / OSPF / IS-IS**＋**BGP** | 各段鏈路層訊框（逐跳重封裝） | 域內轉送表查表、DNS 快取命中 |
+| **階段四：`18–24`** | **HTTP**（GET / Response） | **TCP**（Port `80`，SYN / SYNACK / 資料） | **IP**＋**BGP**（Comcast ↔ Google） | 各段鏈路層訊框（逐跳重封裝） | Welcome vs. Connection Socket、BGP 跨 AS 轉送 |
+
+#### 關鍵封包「L3 IP vs. L2 MAC」位址變化比較（高頻考點）
+
+以 Bob 送出 **DNS Query（步驟 `[13]`）** 與 **TCP SYN（步驟 `[18]`）** 為例，最能驗證第 6.4.1 節「**IP 端對端不變、MAC 逐跳改寫**」的黃金原則：
+
+| 封包類型（離開 Bob 筆電時） | Source IP | Destination IP（最終目標） | Source MAC | Destination MAC（下一跳） |
+| --- | --- | --- | --- | --- |
+| **DHCP Request（`[1–2]`）** | `0.0.0.0` | `255.255.255.255`（廣播） | `00:16:D3:23:68:8A` | `FF:FF:FF:FF:FF:FF`（廣播） |
+| **ARP Query（`[10]`）** | —（ARP 目標 IP：`68.85.2.1`） | — | `00:16:D3:23:68:8A` | `FF:FF:FF:FF:FF:FF`（廣播） |
+| **DNS Query（`[13]`）** | `68.85.2.101` | **`68.87.71.226`**（Comcast DNS） | `00:16:D3:23:68:8A` | **`00:22:6B:45:1F:1B`**（學校閘道） |
+| **TCP SYN / HTTP GET（`[18]`, `[22]`）** | `68.85.2.101` | **`64.233.169.105`**（Google） | `00:16:D3:23:68:8A` | **`00:22:6B:45:1F:1B`**（學校閘道） |
+
+
+### 實務意涵、簡化假設與考前筆記速查（Implications & Study Notes）
+
+* **分層抽象的工程威力**：
+    * 單一「開啟網頁」操作在幕後自動觸發 **10 餘種協定**跨越四個層級與三個獨立自治系統（學校、Comcast、Google）；然而對使用者與瀏覽器開發者而言，**各層介面封裝**完美隱藏了底層複雜度（例如 HTTP 只需寫入 TCP socket，完全不必知道 ARP、Switch 自學習或 BGP 的存在）。
+    * 開機初始化的依賴鏈（Bootstrapping Chain）缺一不可：`實體連線 → DHCP（取得 IP/遮罩/閘道 IP/DNS IP）→ ARP（取得閘道 MAC）→ DNS（取得目標伺服器 IP）→ TCP（建立可靠連線）→ HTTP（交換網頁內容）`。任何一環中斷（例如沒取得閘道 MAC 或 DNS 解析失敗），網頁都無法載入。
+
+
+* **本節刻意簡化之處與現實差異（延伸思考）**：
+    1. **DHCP 步數簡化**：真實開機首次連網採四步 **DORA**（`Discover → Offer → Request → ACK`），本節僅展開 `Request` 與 `ACK`。
+    2. **DNS 快取假設**：本節假設 Comcast 本地 DNS 已快取 `[www.google.com](https://www.google.com)`；若未快取（如習題 `P31` 或冷啟動環境），本地 DNS 尚需向 **Root → `.com` TLD → `google.com` 權威 DNS** 進行迭代查詢。
+    3. **忽略安全與現代傳輸演進**：實務上造訪 `[www.google.com](https://www.google.com)` 會使用 **HTTPS（Port 443）** 並於 TCP 交握後執行 **TLS 1.3** 加密交握（第 8.6 節），或直接改走基於 UDP 的 **HTTP/3（QUIC）**（第 2.2.7 節）；此外，真實網頁還包含多項圖片／腳本物件與可能的 CDN／Anycast 導流。
